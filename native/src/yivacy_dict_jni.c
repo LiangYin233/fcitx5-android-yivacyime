@@ -1,31 +1,17 @@
 #include <jni.h>
 #include <stdint.h>
-#include <stdlib.h>
 #include <string.h>
 
-extern int32_t yivacy_compile_dictionary_dir(
+extern char *yivacy_compile_dictionary_dir(
     const char *src_dir,
     const char *out_bin_path,
-    const char *out_manifest_path,
-    char **out_json);
+    const char *out_manifest_path);
 
 extern int32_t yivacy_validate_dictionary_bin(
     const char *bin_path,
     uint64_t *out_rows);
 
 extern void yivacy_dict_string_free(char *ptr);
-
-static jbyteArray bytesFromCString(JNIEnv *env, const char *utf8) {
-    if (!utf8) {
-        return NULL;
-    }
-    jsize len = (jsize)strlen(utf8);
-    jbyteArray arr = (*env)->NewByteArray(env, len);
-    if (arr && len > 0) {
-        (*env)->SetByteArrayRegion(env, arr, 0, len, (const jbyte *)utf8);
-    }
-    return arr;
-}
 
 JNIEXPORT jbyteArray JNICALL
 Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeCompileDirectory(
@@ -36,18 +22,13 @@ Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeCompileDire
     jstring outManifestPath) {
     (void)clazz;
     if (!srcDir || !outBinPath || !outManifestPath) {
-        return bytesFromCString(
-            env, "{\"ok\":false,\"error\":\"JNI 参数为空\"}");
+        return NULL;
     }
 
     const char *cSrc = (*env)->GetStringUTFChars(env, srcDir, NULL);
-    const char *cBin = (*env)->GetStringUTFChars(env, outBinPath, NULL);
-    const char *cManifest = (*env)->GetStringUTFChars(env, outManifestPath, NULL);
-
-    char *outJson = NULL;
-    if (cSrc && cBin && cManifest) {
-        yivacy_compile_dictionary_dir(cSrc, cBin, cManifest, &outJson);
-    }
+    const char *cBin = cSrc ? (*env)->GetStringUTFChars(env, outBinPath, NULL) : NULL;
+    const char *cManifest = cBin ? (*env)->GetStringUTFChars(env, outManifestPath, NULL) : NULL;
+    char *outJson = cManifest ? yivacy_compile_dictionary_dir(cSrc, cBin, cManifest) : NULL;
 
     if (cSrc) {
         (*env)->ReleaseStringUTFChars(env, srcDir, cSrc);
@@ -59,14 +40,15 @@ Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeCompileDire
         (*env)->ReleaseStringUTFChars(env, outManifestPath, cManifest);
     }
 
-    jbyteArray result;
-    if (outJson) {
-        result = bytesFromCString(env, outJson);
-        yivacy_dict_string_free(outJson);
-    } else {
-        result = bytesFromCString(
-            env, "{\"ok\":false,\"error\":\"词库编译未返回结果\"}");
+    if (!outJson) {
+        return NULL;
     }
+    jsize len = (jsize)strlen(outJson);
+    jbyteArray result = (*env)->NewByteArray(env, len);
+    if (result) {
+        (*env)->SetByteArrayRegion(env, result, 0, len, (const jbyte *)outJson);
+    }
+    yivacy_dict_string_free(outJson);
     return result;
 }
 
