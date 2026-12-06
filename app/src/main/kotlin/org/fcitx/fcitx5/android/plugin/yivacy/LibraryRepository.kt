@@ -6,11 +6,14 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.system.Os
 import android.util.Log
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.util.Locale
+import java.util.UUID
 
 internal const val DICTIONARY_NAME = "dictionary.bin"
 internal const val OCTAGRAM_NAME = "octagram.gram"
@@ -71,7 +74,7 @@ internal class LibraryRepository(private val context: Context) {
         )
     }
 
-    fun importDictionaries(uris: List<Uri>): Notice {
+    suspend fun importDictionaries(uris: List<Uri>): Notice {
         val names = uris.map { sanitizeFileName(queryDisplayName(it)) }
         val unsupported = names.firstOrNull { !it.endsWith(".dict.yaml", true) && !it.endsWith(".bin", true) }
         if (unsupported != null) {
@@ -129,27 +132,40 @@ internal class LibraryRepository(private val context: Context) {
         }
     }
 
-    fun compile(successMessage: String): Notice {
-        val raw = YivacyDictCompiler.compileDirectory(dictsDir, dictBin, manifestFile)
-        val result = try {
-            JSONObject(raw)
-        } catch (error: Exception) {
-            return Notice.Error("词库编译失败", "解析编译结果失败：${error.message}")
-        }
-        if (!result.optBoolean("ok")) {
-            val detail = buildString {
-                append(result.optString("error", "词库编译失败"))
-                result.optJSONArray("diagnostics").objects().forEach {
-                    append("\n• ${it.optString("file")} 第 ${it.optInt("line")} 行：${it.optString("message")}")
-                }
+    suspend fun compile(successMessage: String): Notice = withContext(NonCancellable) {
+        // Keep the operation serialized even if the activity closes while the compiler is running.
+        val staging = File(buildDir, ".compile-${UUID.randomUUID()}.tmp")
+        buildDir.mkdirs()
+        if (!staging.mkdir()) throw IOException("无法创建词库编译暂存目录")
+        try {
+            val stagedBin = File(staging, DICTIONARY_NAME)
+            val stagedManifest = File(staging, manifestFile.name)
+            // The worker can be terminated by the native allocator before returning a result.
+            val raw = compileDictionaryInService(context, dictsDir, stagedBin, stagedManifest)
+            val result = try {
+                JSONObject(raw)
+            } catch (error: Exception) {
+                return@withContext Notice.Error("词库编译失败", "解析编译结果失败：${error.message}")
             }
-            return Notice.Error("词库编译失败", detail)
+            if (!result.optBoolean("ok")) {
+                val detail = buildString {
+                    append(result.optString("error", "词库编译失败"))
+                    result.optJSONArray("diagnostics").objects().forEach {
+                        append("\n• ${it.optString("file")} 第 ${it.optInt("line")} 行：${it.optString("message")}")
+                    }
+                }
+                return@withContext Notice.Error("词库编译失败", detail)
+            }
+            replaceFile(stagedBin, dictBin)
+            replaceFile(stagedManifest, manifestFile)
+            clearDirectBinMeta()
+            sync(dictBin, "$successMessage（共 ${formatRows(result.optLong("total_rows"))} 条）")
+        } finally {
+            staging.deleteRecursively()
         }
-        clearDirectBinMeta()
-        return sync(dictBin, "$successMessage（共 ${formatRows(result.optLong("total_rows"))} 条）")
     }
 
-    fun removeDictionary(fileName: String): Notice {
+    suspend fun removeDictionary(fileName: String): Notice {
         val remaining = listDictionaries().any { it.name != fileName }
         if (!remaining) deleteRemote(DICTIONARY_NAME)
         deleteLocal(File(dictsDir, fileName))

@@ -82,7 +82,7 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
         notice = failureNotice(title, error)
     }
 
-    private fun perform(message: String, failureTitle: String, operation: () -> Notice) {
+    private fun perform(message: String, failureTitle: String, operation: suspend () -> Notice) {
         if (progress != null) return
         progress = message
         viewModelScope.launch {
@@ -108,10 +108,10 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
         }
     }
 
-    private suspend fun <T> withStorage(action: () -> T): T = withContext(Dispatchers.IO) {
+    private suspend fun <T> withStorage(action: suspend () -> T): T = withContext(Dispatchers.IO) {
         storageMutex.withLock {
             ensureActive()
-            // Hold the lock through blocking JNI and SAF calls, including cleanup.
+            // Hold the lock through compilation, SAF operations, and cleanup.
             action()
         }
     }

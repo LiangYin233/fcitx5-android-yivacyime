@@ -21,6 +21,11 @@
             android:name="org.fcitx.fcitx5.android.plugin.METADATA"
             android:resource="@xml/plugin" />
 
+        <service
+            android:name=".DictionaryCompileService"
+            android:exported="false"
+            android:process=":dictionary_compiler" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

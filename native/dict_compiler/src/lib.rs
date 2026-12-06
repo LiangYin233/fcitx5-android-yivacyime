@@ -9,6 +9,11 @@ use std::path::{Path, PathBuf};
 use yivacy_dict::load_image_file;
 use yivacy_rime_import::{build_directory_to_file, BuildOptions, DiagnosticSeverity};
 
+// Large Rime dictionaries allocate millions of small objects during compilation.
+#[cfg(target_os = "android")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn error_json(message: impl AsRef<str>) -> Value {
     json!({"ok": false, "error": message.as_ref()})
 }
