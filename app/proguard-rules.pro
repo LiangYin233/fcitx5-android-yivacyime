@@ -1,6 +1,5 @@
--keep class org.fcitx.fcitx5.android.plugin.yivacy.YivacyDictCompiler {
-    private static native byte[] nativeCompileDirectory(java.lang.String, java.lang.String, java.lang.String);
-    private static native long nativeValidateBin(java.lang.String);
+-keepclasseswithmembernames,includedescriptorclasses class org.fcitx.fcitx5.android.plugin.yivacy.YivacyDictCompiler {
+    native <methods>;
 }
 
 -keep class org.fcitx.fcitx5.android.plugin.yivacy.MainActivity {

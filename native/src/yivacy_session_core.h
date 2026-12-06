@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstdint>
-#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -39,6 +38,9 @@ struct QueryResultDeleter {
         yivacy_query_result_destroy(ptr);
     }
 };
+struct BufferDeleter {
+    void operator()(YivacyBuffer *ptr) const noexcept { yivacy_buffer_destroy(ptr); }
+};
 
 using SnapshotPtr = std::unique_ptr<YivacySnapshot, SnapshotDeleter>;
 using EnginePtr = std::unique_ptr<YivacyEngine, EngineDeleter>;
@@ -46,6 +48,7 @@ using SessionPtr = std::unique_ptr<YivacySession, SessionDeleter>;
 using LearningStorePtr = std::unique_ptr<YivacyLearningStore, LearningStoreDeleter>;
 using QueryPtr = std::unique_ptr<YivacyCandidateQuery, QueryDeleter>;
 using QueryResultPtr = std::unique_ptr<YivacyCandidateQueryResult, QueryResultDeleter>;
+using BufferPtr = std::unique_ptr<YivacyBuffer, BufferDeleter>;
 
 struct FuzzyPinyinOptions {
     bool zh_z = false;
@@ -75,6 +78,7 @@ struct RuntimeParameters {
     uint8_t reranker_max_candidates = 12;
 
     bool learning_enabled = true;
+    uint8_t learning_max_auto_learn_chars = 6;
 
     bool emoji_enabled = true;
     bool symbol_enabled = true;

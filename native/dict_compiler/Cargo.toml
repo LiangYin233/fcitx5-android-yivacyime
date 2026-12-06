@@ -1,6 +1,6 @@
 [package]
 name = "yivacy-dict-compiler"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 
 [workspace]
@@ -10,6 +10,7 @@ name = "yivacy_dict_compiler"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+memmap2 = "=0.9.11"
 serde_json = "=1.0.149"
 tempfile = "3"
 yivacy-dict = { path = "../../third_party/yivacy-ime/packages/engine/src/yivacy-dict" }

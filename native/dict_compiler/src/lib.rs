@@ -6,10 +6,12 @@ use std::fs;
 use std::io::Write;
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
-use yivacy_dict::load_image_file;
+use std::sync::Arc;
+use std::time::UNIX_EPOCH;
+use yivacy_dict::MemoryDictionary;
 use yivacy_rime_import::{
-    build_directory_to_file, parse_user_dictionary, render_user_dictionary, BuildOptions,
-    DiagnosticSeverity,
+    build_sources_to_bytes, dictionary_source_parts, parse_user_dictionary, render_user_dictionary,
+    BuildOptions, DiagnosticSeverity, DictionarySourceInput,
 };
 use yivacy_rules::UserDictionaryTransferRow;
 use yivacy_user::{LearningStore, UserDictionaryClearScope, UserDictionaryLayer};
@@ -113,7 +115,7 @@ fn open_user_store(db_path: &Path) -> Result<LearningStore, Value> {
         .map_err(|err| error_json(format!("打开用户词典数据库失败（错误码 {:?}）", err.code())))
 }
 
-fn run_user_dict_op<F>(panic_msg: &str, op: F) -> *mut c_char
+fn run_json_op<F>(panic_msg: &str, op: F) -> *mut c_char
 where
     F: FnOnce() -> Result<Value, Value> + std::panic::UnwindSafe,
 {
@@ -148,20 +150,71 @@ where
         .map_err(|_| "词库处理线程发生内部异常".to_owned())
 }
 
+fn load_image_file(path: &Path) -> Result<MemoryDictionary, String> {
+    let file = fs::File::open(path).map_err(|err| format!("打开文件失败: {err}"))?;
+    // SAFETY: Caller keeps `path` stable for the lifetime of the returned dictionary.
+    let mapping = unsafe { memmap2::MmapOptions::new().map(&file) }
+        .map_err(|err| format!("映射文件失败: {err}"))?;
+    MemoryDictionary::from_shared(Arc::new(mapping))
+        .map_err(|err| format!("错误码 {:?}", err.code()))
+}
+
+struct LoadedDictSource {
+    file: String,
+    bytes: Vec<u8>,
+    modified_unix_nanos: u64,
+}
+
+fn load_dictionary_sources(src_dir: &Path) -> Result<Vec<LoadedDictSource>, Value> {
+    let entries =
+        fs::read_dir(src_dir).map_err(|err| error_json(format!("读取词库源目录失败: {err}")))?;
+    let mut sources = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| error_json(format!("读取词库文件项失败: {err}")))?;
+        let file_name = entry.file_name();
+        let Some((file, _stem)) = file_name.to_str().and_then(dictionary_source_parts) else {
+            continue;
+        };
+        let path = entry.path();
+        let metadata = fs::metadata(&path)
+            .map_err(|err| error_json(format!("读取词库文件信息失败: {err}")))?;
+        if !metadata.is_file() {
+            continue;
+        }
+        let modified_unix_nanos = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |duration| {
+                u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
+            });
+        let bytes = fs::read(&path)
+            .map_err(|err| error_json(format!("读取词库文件 {file} 失败: {err}")))?;
+        sources.push(LoadedDictSource {
+            file: file.to_owned(),
+            bytes,
+            modified_unix_nanos,
+        });
+    }
+    sources.sort_by(|left, right| left.file.cmp(&right.file));
+    Ok(sources)
+}
+
 fn compile_directory(src_dir: &Path, out_bin: &Path, out_manifest: &Path) -> Result<usize, Value> {
-    let bin_parent = output_parent(out_bin);
-    fs::create_dir_all(bin_parent).map_err(|err| error_json(format!("创建目录失败: {err}")))?;
-    let staging_dir = tempfile::Builder::new()
-        .prefix(".dictionary-")
-        .suffix(".tmp")
-        .tempdir_in(bin_parent)
-        .map_err(|err| error_json(format!("创建词库暂存目录失败: {err}")))?;
-    let staging_image = staging_dir.path().join("dictionary.bin");
+    let loaded = load_dictionary_sources(src_dir)?;
+    let inputs: Vec<DictionarySourceInput<'_>> = loaded
+        .iter()
+        .map(|source| DictionarySourceInput {
+            file: &source.file,
+            bytes: &source.bytes,
+            modified_unix_nanos: source.modified_unix_nanos,
+        })
+        .collect();
     let options = BuildOptions {
         max_warnings: 0,
         max_errors: 10,
     };
-    let report = build_directory_to_file(src_dir, options, &staging_image)
+    let report = build_sources_to_bytes(inputs, options)
         .map_err(|err| error_json(format!("词库编译失败（错误码 {:?}）", err.code())))?;
 
     if report.error_count != 0 {
@@ -198,26 +251,11 @@ fn compile_directory(src_dir: &Path, out_bin: &Path, out_manifest: &Path) -> Res
         "warning_count": report.warning_count,
         "files": files_json,
     });
-    let manifest_parent = output_parent(out_manifest);
-    fs::create_dir_all(manifest_parent)
-        .map_err(|err| error_json(format!("创建目录失败: {err}")))?;
-    let mut staging_manifest = tempfile::Builder::new()
-        .prefix(".manifest-")
-        .suffix(".tmp")
-        .tempfile_in(manifest_parent)
-        .map_err(|err| error_json(format!("创建词库清单暂存文件失败: {err}")))?;
     let manifest_bytes = serde_json::to_vec_pretty(&summary_manifest)
         .map_err(|err| error_json(format!("序列化词库清单失败: {err}")))?;
-    staging_manifest
-        .write_all(&manifest_bytes)
-        .and_then(|()| staging_manifest.as_file().sync_all())
-        .map_err(|err| error_json(format!("写入词库清单失败: {err}")))?;
 
-    fs::rename(&staging_image, out_bin)
-        .map_err(|err| error_json(format!("替换目标词库失败: {err}")))?;
-    staging_manifest
-        .persist(out_manifest)
-        .map_err(|err| error_json(format!("替换词库清单失败: {err}")))?;
+    write_atomic_bytes(out_bin, &report.dictionary)?;
+    write_atomic_bytes(out_manifest, &manifest_bytes)?;
     Ok(report.manifest.total_rows)
 }
 
@@ -233,7 +271,7 @@ pub unsafe extern "C" fn yivacy_compile_dictionary_dir(
     out_bin_path: *const c_char,
     out_manifest_path: *const c_char,
 ) -> *mut c_char {
-    let outcome = catch_unwind(|| {
+    run_json_op("词库编译发生内部异常", || {
         // SAFETY: The JNI caller holds the three strings until this call returns.
         let (src, bin, manifest) = unsafe {
             (
@@ -242,18 +280,12 @@ pub unsafe extern "C" fn yivacy_compile_dictionary_dir(
                 read_required_path(out_manifest_path).map_err(error_json)?,
             )
         };
-        run_with_large_stack("yivacy-dict-build", move || {
+        let rows = run_with_large_stack("yivacy-dict-build", move || {
             compile_directory(&src, &bin, &manifest)
         })
-        .map_err(error_json)?
-    });
-    let result = match outcome {
-        Ok(Ok(rows)) => json!({"ok": true, "total_rows": rows}),
-        Ok(Err(error)) => error,
-        Err(_) => error_json("词库编译发生内部异常"),
-    };
-    // JSON escaping guarantees that any NUL in a value is encoded as an escape sequence.
-    CString::new(result.to_string()).map_or(std::ptr::null_mut(), CString::into_raw)
+        .map_err(error_json)??;
+        Ok(json!({"ok": true, "total_rows": rows}))
+    })
 }
 
 /// Fully validates a compiled dictionary and returns its candidate count.
@@ -282,7 +314,8 @@ pub unsafe extern "C" fn yivacy_validate_dictionary_bin(
         };
         match run_with_large_stack("yivacy-dict-val", move || {
             load_image_file(&path).and_then(|dict| {
-                dict.validate()?;
+                dict.validate()
+                    .map_err(|err| format!("错误码 {:?}", err.code()))?;
                 Ok(dict.candidate_count() as u64)
             })
         }) {
@@ -398,14 +431,15 @@ fn user_dict_import_yaml_impl(
     yaml_path: &Path,
 ) -> Result<Value, Value> {
     let bytes = read_bounded_bytes(yaml_path)?;
-    let batch = parse_user_dictionary(&bytes)
-        .map_err(|_| error_json("无法解析 Rime 用户词典：请确认文件包含有效的 YAML 头（含 ... 分隔行）"))?;
+    let batch = parse_user_dictionary(&bytes).map_err(|_| {
+        error_json("无法解析 Rime 用户词典：请确认文件包含有效的 YAML 头（含 ... 分隔行）")
+    })?;
     let batch_json = serde_json::to_vec(&batch)
         .map_err(|err| error_json(format!("序列化导入词条失败: {err}")))?;
     let dict = match dict_bin_path {
         Some(path) if path.is_file() => Some(
             load_image_file(&path)
-                .map_err(|err| error_json(format!("加载主词库以校验词条失败（{:?}）", err.code())))?,
+                .map_err(|detail| error_json(format!("加载主词库以校验词条失败（{detail}）")))?,
         ),
         _ => None,
     };
@@ -460,9 +494,12 @@ fn user_dict_export_json_impl(db_path: &Path, out_json_path: &Path) -> Result<Va
 fn user_dict_merge_json_impl(db_path: &Path, json_path: &Path) -> Result<Value, Value> {
     let bytes = read_bounded_bytes(json_path)?;
     let store = open_user_store(db_path)?;
-    let report = store
-        .merge_json(&bytes)
-        .map_err(|err| error_json(format!("导入用户数据备份失败（请确认 JSON 格式有效，错误码 {:?}）", err.code())))?;
+    let report = store.merge_json(&bytes).map_err(|err| {
+        error_json(format!(
+            "导入用户数据备份失败（请确认 JSON 格式有效，错误码 {:?}）",
+            err.code()
+        ))
+    })?;
     store
         .flush()
         .map_err(|err| error_json(format!("保存用户词典失败（{:?}）", err.code())))?;
@@ -473,7 +510,7 @@ fn user_dict_merge_json_impl(db_path: &Path, json_path: &Path) -> Result<Value, 
 /// `db_path` must be a readable NUL-terminated UTF-8 path.
 #[no_mangle]
 pub unsafe extern "C" fn yivacy_user_dict_counts(db_path: *const c_char) -> *mut c_char {
-    run_user_dict_op("读取用户词典统计发生异常", || {
+    run_json_op("读取用户词典统计发生异常", || {
         // SAFETY: Caller supplies NUL-terminated UTF-8 string.
         let path = unsafe { read_required_path(db_path) }.map_err(error_json)?;
         user_dict_counts_impl(&path)
@@ -489,7 +526,7 @@ pub unsafe extern "C" fn yivacy_user_dict_page(
     offset: u64,
     page_size: u8,
 ) -> *mut c_char {
-    run_user_dict_op("读取用户词典分页发生异常", || {
+    run_json_op("读取用户词典分页发生异常", || {
         // SAFETY: Caller supplies NUL-terminated UTF-8 string.
         let path = unsafe { read_required_path(db_path) }.map_err(error_json)?;
         let layer = parse_layer(layer)?;
@@ -506,7 +543,7 @@ pub unsafe extern "C" fn yivacy_user_dict_delete_entry(
     code: *const c_char,
     text: *const c_char,
 ) -> *mut c_char {
-    run_user_dict_op("删除用户词条发生异常", || {
+    run_json_op("删除用户词条发生异常", || {
         // SAFETY: Caller supplies NUL-terminated UTF-8 strings.
         let (path, code, text) = unsafe {
             (
@@ -523,11 +560,8 @@ pub unsafe extern "C" fn yivacy_user_dict_delete_entry(
 /// # Safety
 /// `db_path` must be a readable NUL-terminated UTF-8 path.
 #[no_mangle]
-pub unsafe extern "C" fn yivacy_user_dict_clear(
-    db_path: *const c_char,
-    scope: u32,
-) -> *mut c_char {
-    run_user_dict_op("清空用户词典发生异常", || {
+pub unsafe extern "C" fn yivacy_user_dict_clear(db_path: *const c_char, scope: u32) -> *mut c_char {
+    run_json_op("清空用户词典发生异常", || {
         // SAFETY: Caller supplies NUL-terminated UTF-8 string.
         let path = unsafe { read_required_path(db_path) }.map_err(error_json)?;
         let scope = parse_clear_scope(scope)?;
@@ -543,7 +577,7 @@ pub unsafe extern "C" fn yivacy_user_dict_import_yaml(
     dict_bin_path: *const c_char,
     yaml_path: *const c_char,
 ) -> *mut c_char {
-    run_user_dict_op("导入用户词典发生异常", || {
+    run_json_op("导入用户词典发生异常", || {
         // SAFETY: Caller supplies NUL-terminated UTF-8 strings.
         let (db, dict_bin, yaml) = unsafe {
             (
@@ -566,7 +600,7 @@ pub unsafe extern "C" fn yivacy_user_dict_export_yaml(
     db_path: *const c_char,
     out_yaml_path: *const c_char,
 ) -> *mut c_char {
-    run_user_dict_op("导出用户词典发生异常", || {
+    run_json_op("导出用户词典发生异常", || {
         // SAFETY: Caller supplies NUL-terminated UTF-8 strings.
         let (db, out) = unsafe {
             (
@@ -585,7 +619,7 @@ pub unsafe extern "C" fn yivacy_user_dict_export_json(
     db_path: *const c_char,
     out_json_path: *const c_char,
 ) -> *mut c_char {
-    run_user_dict_op("导出用户数据备份发生异常", || {
+    run_json_op("导出用户数据备份发生异常", || {
         // SAFETY: Caller supplies NUL-terminated UTF-8 strings.
         let (db, out) = unsafe {
             (
@@ -604,7 +638,7 @@ pub unsafe extern "C" fn yivacy_user_dict_merge_json(
     db_path: *const c_char,
     json_path: *const c_char,
 ) -> *mut c_char {
-    run_user_dict_op("合并用户数据备份发生异常", || {
+    run_json_op("合并用户数据备份发生异常", || {
         // SAFETY: Caller supplies NUL-terminated UTF-8 strings.
         let (db, json) = unsafe {
             (
@@ -808,7 +842,10 @@ mod tests {
         assert!(exported_text.contains("自造词\tzi zao ci\t12"));
 
         let backup_json = root.join("backup.json");
-        assert_eq!(user_dict_export_json_impl(&db_path, &backup_json).unwrap()["ok"], true);
+        assert_eq!(
+            user_dict_export_json_impl(&db_path, &backup_json).unwrap()["ok"],
+            true
+        );
 
         assert_eq!(
             user_dict_delete_impl(
@@ -820,18 +857,30 @@ mod tests {
             .unwrap()["ok"],
             true
         );
-        assert_eq!(user_dict_counts_impl(&db_path).unwrap()["permanent_count"], 0);
+        assert_eq!(
+            user_dict_counts_impl(&db_path).unwrap()["permanent_count"],
+            0
+        );
 
         assert_eq!(
             user_dict_clear_impl(&db_path, UserDictionaryClearScope::All).unwrap()["ok"],
             true
         );
-        assert_eq!(user_dict_counts_impl(&db_path).unwrap()["frequency_count"], 0);
+        assert_eq!(
+            user_dict_counts_impl(&db_path).unwrap()["frequency_count"],
+            0
+        );
 
         let merge_res = user_dict_merge_json_impl(&db_path, &backup_json).unwrap();
         assert_eq!(merge_res["ok"], true);
-        assert_eq!(user_dict_counts_impl(&db_path).unwrap()["permanent_count"], 1);
-        assert_eq!(user_dict_counts_impl(&db_path).unwrap()["frequency_count"], 1);
+        assert_eq!(
+            user_dict_counts_impl(&db_path).unwrap()["permanent_count"],
+            1
+        );
+        assert_eq!(
+            user_dict_counts_impl(&db_path).unwrap()["frequency_count"],
+            1
+        );
 
         // Verify WAL-mode live copy (user.db + user.db-wal without -shm) is readable.
         let live_db = root.join("live").join("user.db");
@@ -847,7 +896,9 @@ mod tests {
                 unsupported: 0,
             })
             .unwrap();
-            store.import_permanent_dictionary(&batch, |_, _| false).unwrap();
+            store
+                .import_permanent_dictionary(&batch, |_, _| false)
+                .unwrap();
             store.flush().unwrap();
 
             let copied_dir = root.join("copied");

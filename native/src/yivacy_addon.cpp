@@ -12,6 +12,7 @@
 #include <fcitx-utils/keysym.h>
 #include <fcitx-utils/log.h>
 #include <fcitx-utils/standardpaths.h>
+#include <fcitx-utils/utf8.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/statusarea.h>
@@ -225,15 +226,81 @@ const char *kOpenCCActionNames[kOpenCCProfileCount] = {
     "yivacy-opencc-s2hkp",
 };
 
+std::string extractSurroundingPrefix(const fcitx::SurroundingText &st, size_t maxChars) {
+    const auto &fullText = st.text();
+    const unsigned int prefixChars = std::min(st.cursor(), st.anchor());
+    if (prefixChars == 0 || fullText.empty()) {
+        return {};
+    }
+    const size_t totalChars = fcitx::utf8::length(fullText);
+    const size_t clampedChars = std::min<size_t>(prefixChars, totalChars);
+    const size_t startChar = clampedChars > maxChars ? clampedChars - maxChars : 0;
+    auto startIt = fcitx::utf8::nextNChar(fullText.begin(), startChar);
+    auto endIt = fcitx::utf8::nextNChar(startIt, clampedChars - startChar);
+    return std::string(startIt, endIt);
+}
+
+class YivacyActionableCandidateList final : public fcitx::ActionableCandidateList {
+public:
+    YivacyActionableCandidateList(YivacyAddon *addon, fcitx::InputContext *ic)
+        : addon_(addon), ic_(ic) {}
+
+    bool hasAction(const fcitx::CandidateWord &candidate) const override {
+        return deletableUserWord(candidate) != nullptr;
+    }
+
+    std::vector<fcitx::CandidateAction>
+    candidateActions(const fcitx::CandidateWord &candidate) const override {
+        if (!hasAction(candidate)) {
+            return {};
+        }
+        fcitx::CandidateAction action;
+        action.setId(0);
+        action.setText("删除用户词");
+        return {std::move(action)};
+    }
+
+    void triggerAction(const fcitx::CandidateWord &candidate, int id) override {
+        if (id != 0 || !ic_) {
+            return;
+        }
+        const auto *word = deletableUserWord(candidate);
+        if (!word) {
+            return;
+        }
+        addon_->deleteUserCandidate(ic_, word->code(), word->text().toString());
+    }
+
+private:
+    const YivacyCandidateWord *deletableUserWord(const fcitx::CandidateWord &candidate) const {
+        if (!addon_ || !addon_->canDeleteUserCandidate()) {
+            return nullptr;
+        }
+        const auto *word = dynamic_cast<const YivacyCandidateWord *>(&candidate);
+        if (!word || word->code().empty() ||
+            (word->attributesMask() & YIVACY_CANDIDATE_ATTR_USER) == 0) {
+            return nullptr;
+        }
+        return word;
+    }
+
+    YivacyAddon *addon_;
+    fcitx::InputContext *ic_;
+};
+
 } // namespace
 
 YivacyCandidateWord::YivacyCandidateWord(YivacyAddon *addon,
                                          uint32_t candidateId,
                                          std::string text,
+                                         std::string code,
+                                         uint32_t attributesMask,
                                          const char *annotation)
     : fcitx::CandidateWord(fcitx::Text(std::move(text))),
       addon_(addon),
-      candidateId_(candidateId) {
+      candidateId_(candidateId),
+      code_(std::move(code)),
+      attributesMask_(attributesMask) {
     if (annotation && annotation[0] != '\0') {
         setComment(fcitx::Text(annotation));
     }
@@ -290,12 +357,14 @@ void YivacyState::resetSession() {
 
 void YivacyState::destroySession() {
     ++querySeq_;
+    composing_ = false;
     session_.reset();
     engineGeneration_ = 0;
     sessionToken_ = 0;
 }
 
 void YivacyState::clearUi() {
+    composing_ = false;
     if (!ic_) {
         return;
     }
@@ -324,6 +393,7 @@ void YivacyState::renderSnapshot(const YivacySnapshot *snapshot, bool updateCand
         clearUi();
         return;
     }
+    composing_ = true;
 
     fcitx::Text preedit(view->preedit, fcitx::TextFormatFlag::Underline);
     preedit.setCursor(static_cast<int>(view->cursor_utf8_bytes));
@@ -351,10 +421,15 @@ void YivacyState::renderSnapshot(const YivacySnapshot *snapshot, bool updateCand
                     : (cand.annotation ? cand.annotation : "");
                 candidateList->append<YivacyCandidateWord>(
                     addon_, cand.id, cand.text ? cand.text : "",
+                    cand.code ? cand.code : "", cand.attributes_mask,
                     comment.empty() ? nullptr : comment.c_str());
             }
             if (candidateList->totalSize() > 0) {
                 candidateList->setGlobalCursorIndex(0);
+                if (addon_ && addon_->canDeleteUserCandidate()) {
+                    candidateList->setActionableImpl(
+                        std::make_unique<YivacyActionableCandidateList>(addon_, ic_));
+                }
             }
             panel.setCandidateList(std::move(candidateList));
         } else {
@@ -392,6 +467,15 @@ YivacyAddon::YivacyAddon(fcitx::Instance *instance)
 
     if (instance_) {
         instance_->inputContextManager().registerProperty("yivacyState", &factory_);
+        surroundingTextConn_ =
+            instance_->watchEvent<fcitx::EventType::InputContextSurroundingTextUpdated>(
+                fcitx::EventWatcherPhase::Default,
+                [this](fcitx::SurroundingTextUpdatedEvent &event) {
+                    auto *ic = event.inputContext();
+                    if (ic && ic->hasFocus()) {
+                        syncSurroundingText(ic);
+                    }
+                });
     }
 }
 
@@ -399,6 +483,7 @@ YivacyAddon::~YivacyAddon() {
     if (alive_) {
         alive_->store(false, std::memory_order_release);
     }
+    surroundingTextConn_.reset();
     actionConnections_.clear();
     if (openccAction_) {
         openccAction_->setMenu(nullptr);
@@ -730,6 +815,7 @@ void YivacyAddon::activate(const fcitx::InputMethodEntry & /*entry*/,
     updateIcActions(ic);
     if (auto *state = ic->propertyFor(&factory_)) {
         state->ensureSession();
+        syncSurroundingText(ic);
     }
 }
 
@@ -827,6 +913,56 @@ void YivacyAddon::onWorkerResult(uint64_t sessionToken,
                 targetState->renderSnapshot(snap.get(), true);
             }
         });
+}
+
+void YivacyAddon::syncSurroundingText(fcitx::InputContext *ic) {
+    if (!ic) {
+        return;
+    }
+    if (instance_ && instance_->inputMethodEngine(ic) != this) {
+        return;
+    }
+    auto *state = ic->propertyFor(&factory_);
+    if (!state || state->isComposing()) {
+        return;
+    }
+    YivacySession *session = state->ensureSession();
+    if (!session) {
+        return;
+    }
+    const auto flags = ic->capabilityFlags();
+    if (flags.testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
+        yivacy_session_set_left_context(session, "");
+        return;
+    }
+    if (!flags.test(fcitx::CapabilityFlag::SurroundingText)) {
+        return;
+    }
+    if (!ic->surroundingText().isValid()) {
+        yivacy_session_set_left_context(session, "");
+        return;
+    }
+    const std::string prefix = extractSurroundingPrefix(ic->surroundingText(), 64);
+    yivacy_session_set_left_context(session, prefix.c_str());
+}
+
+void YivacyAddon::deleteUserCandidate(fcitx::InputContext *ic,
+                                      const std::string &code,
+                                      const std::string &text) {
+    if (!ic || !learningStore_ || code.empty() || text.empty()) {
+        return;
+    }
+    auto *state = ic->propertyFor(&factory_);
+    if (!state) {
+        return;
+    }
+    const uint32_t rc = yivacy_learning_store_delete_entry(
+        learningStore_.get(), YIVACY_USER_CLEAR_ALL, code.c_str(), text.c_str());
+    if (rc != YIVACY_OK) {
+        FCITX_WARN() << "yivacy_learning_store_delete_entry failed: code=" << rc;
+        return;
+    }
+    scheduleCandidateQuery(ic, state);
 }
 
 void YivacyAddon::selectCandidateById(fcitx::InputContext *ic, uint32_t candidateId) {

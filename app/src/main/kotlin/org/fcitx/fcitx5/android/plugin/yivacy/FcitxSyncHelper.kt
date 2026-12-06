@@ -95,12 +95,6 @@ internal object FcitxSyncHelper {
         }
     }
 
-    fun existsFileInFcitx(context: Context, treeUri: Uri, remoteName: String): Boolean {
-        val resolver = context.contentResolver
-        val directory = resolveYivacyDataDir(resolver, treeUri, createIfMissing = false) ?: return false
-        return findChildDocument(resolver, treeUri, directory, remoteName) != null
-    }
-
     fun copyFileFromFcitx(
         context: Context,
         treeUri: Uri,

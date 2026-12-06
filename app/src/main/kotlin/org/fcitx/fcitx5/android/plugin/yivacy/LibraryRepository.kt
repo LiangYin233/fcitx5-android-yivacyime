@@ -156,25 +156,27 @@ internal class LibraryRepository(private val context: Context) {
     }
 
     private fun pullUserDbIntoDir(treeUri: Uri, targetDir: File, targetDb: File) {
+        if (!pullRemoteUserDbIntoDir(treeUri, targetDir, targetDb) && userLocalDb.isFile) {
+            userLocalDb.copyTo(targetDb, overwrite = true)
+        }
+    }
+
+    private fun pullRemoteUserDbIntoDir(treeUri: Uri, targetDir: File, targetDb: File): Boolean {
         clearDirUserDb(targetDir)
         targetDir.mkdirs()
-        if (FcitxSyncHelper.existsFileInFcitx(context, treeUri, USER_DB_PENDING_NAME)) {
-            FcitxSyncHelper.copyFileFromFcitx(context, treeUri, USER_DB_PENDING_NAME, targetDb)
-            return
+        if (FcitxSyncHelper.copyFileFromFcitx(context, treeUri, USER_DB_PENDING_NAME, targetDb)) {
+            return true
         }
-        if (FcitxSyncHelper.existsFileInFcitx(context, treeUri, USER_DB_NAME)) {
-            FcitxSyncHelper.copyFileFromFcitx(context, treeUri, USER_DB_NAME, targetDb)
+        if (FcitxSyncHelper.copyFileFromFcitx(context, treeUri, USER_DB_NAME, targetDb)) {
             FcitxSyncHelper.copyFileFromFcitx(
                 context,
                 treeUri,
                 USER_DB_WAL_NAME,
                 File(targetDir, USER_DB_WAL_NAME),
             )
-            return
+            return true
         }
-        if (userLocalDb.isFile) {
-            userLocalDb.copyTo(targetDb, overwrite = true)
-        }
+        return false
     }
 
     private fun clearDirUserDb(dir: File) {
@@ -530,16 +532,13 @@ internal class LibraryRepository(private val context: Context) {
         val workDir = File(userCacheDir, ".auth-merge-${UUID.randomUUID()}")
         workDir.mkdirs()
         try {
-            val hasRemoteDb = FcitxSyncHelper.existsFileInFcitx(context, treeUri, USER_DB_NAME) &&
-                !FcitxSyncHelper.existsFileInFcitx(context, treeUri, USER_DB_PENDING_NAME)
-            if (hasRemoteDb) {
+            val remoteDb = File(workDir, USER_DB_NAME)
+            if (pullRemoteUserDbIntoDir(treeUri, workDir, remoteDb)) {
                 val exportJson = File(workDir, "local.json")
                 requireOkJson(
                     YivacyDictCompiler.userDictExportJson(userLocalDb, exportJson),
                     "导出本地用户数据失败",
                 )
-                val remoteDb = File(workDir, USER_DB_NAME)
-                pullUserDbIntoDir(treeUri, workDir, remoteDb)
                 requireOkJson(
                     YivacyDictCompiler.userDictMergeJson(remoteDb, exportJson),
                     "合并本地与 Fcitx5 用户词典失败",
@@ -633,16 +632,7 @@ internal class LibraryRepository(private val context: Context) {
         val length = manifestFile.length()
         if (length !in 1..MAX_MANIFEST_BYTES) return null
         return try {
-            manifestFile.inputStream().use { input ->
-                val bytes = ByteArray(length.toInt())
-                var offset = 0
-                while (offset < bytes.size) {
-                    val read = input.read(bytes, offset, bytes.size - offset)
-                    if (read < 0) break
-                    offset += read
-                }
-                JSONObject(String(bytes, 0, offset, Charsets.UTF_8))
-            }
+            JSONObject(manifestFile.readText(Charsets.UTF_8))
         } catch (_: Exception) {
             null
         }

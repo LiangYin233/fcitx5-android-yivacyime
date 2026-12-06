@@ -40,13 +40,20 @@ public:
     YivacyCandidateWord(YivacyAddon *addon,
                         uint32_t candidateId,
                         std::string text,
+                        std::string code,
+                        uint32_t attributesMask,
                         const char *annotation);
 
     void select(fcitx::InputContext *inputContext) const override;
 
+    const std::string &code() const noexcept { return code_; }
+    uint32_t attributesMask() const noexcept { return attributesMask_; }
+
 private:
     YivacyAddon *addon_;
     uint32_t candidateId_;
+    std::string code_;
+    uint32_t attributesMask_;
 };
 
 class YivacyState final : public fcitx::InputContextProperty {
@@ -62,6 +69,7 @@ public:
     uint64_t engineGeneration() const noexcept { return engineGeneration_; }
     uint64_t nextQuerySeq() noexcept { return ++querySeq_; }
     uint64_t currentQuerySeq() const noexcept { return querySeq_; }
+    bool isComposing() const noexcept { return composing_; }
 
     void renderSnapshot(const YivacySnapshot *snapshot, bool updateCandidates);
     void clearUi();
@@ -73,6 +81,7 @@ private:
     uint64_t engineGeneration_ = 0;
     uint64_t sessionToken_ = 0;
     uint64_t querySeq_ = 0;
+    bool composing_ = false;
 };
 
 class YivacyAddon final : public fcitx::InputMethodEngineV2 {
@@ -97,8 +106,12 @@ public:
 
     YivacyEngine *engineHandle() const noexcept { return engine_.get(); }
     uint64_t engineGeneration() const noexcept { return engineGeneration_; }
+    bool canDeleteUserCandidate() const noexcept { return learningStore_ != nullptr; }
 
     void selectCandidateById(fcitx::InputContext *ic, uint32_t candidateId);
+    void deleteUserCandidate(fcitx::InputContext *ic,
+                             const std::string &code,
+                             const std::string &text);
     void scheduleCandidateQuery(fcitx::InputContext *ic, YivacyState *state);
 
 private:
@@ -121,6 +134,7 @@ private:
 
     void openEngineFromConfig();
     void destroyAllSessions();
+    void syncSurroundingText(fcitx::InputContext *ic);
     void cancelComposition(YivacySession *session, YivacyState *state);
     void applyEditAndSchedule(fcitx::InputContext *ic,
                               YivacyState *state,
@@ -147,6 +161,7 @@ private:
     std::unique_ptr<fcitx::SimpleAction> emojiAction_;
     std::unique_ptr<fcitx::SimpleAction> symbolAction_;
     std::vector<fcitx::ScopedConnection> actionConnections_;
+    std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> surroundingTextConn_;
     OpenCCProfileOption lastTraditionalProfile_ = OpenCCProfileOption::S2T;
     FileSignature loadedDictSig_;
     FileSignature loadedOctagramSig_;

@@ -118,6 +118,16 @@ yivacy::SnapshotPtr refreshSync(YivacySession *session) {
     return yivacy::SnapshotPtr(raw);
 }
 
+bool readBufferString(YivacyBuffer *raw, std::string *out) {
+    yivacy::BufferPtr buf(raw);
+    const YivacyBufferView *view = yivacy_buffer_view(buf.get());
+    if (!view || !view->data) {
+        return false;
+    }
+    out->assign(reinterpret_cast<const char *>(view->data), view->len);
+    return true;
+}
+
 int testAbiAndParameters(const std::string &dictPath) {
     std::string engineVer;
     REQUIRE(yivacy::verifyFfiAbi(&engineVer));
@@ -135,6 +145,15 @@ int testAbiAndParameters(const std::string &dictPath) {
     REQUIRE(opened.engine != nullptr);
     REQUIRE(!opened.reranker_active);
     REQUIRE(yivacy_engine_dictionary_size(opened.engine.get()) > 0);
+
+    // Missing optional dictionary with allow_missing_dictionary=true opens an empty dictionary.
+    yivacy::EngineOpenSpec emptySpec;
+    emptySpec.dictionary_path = "nonexistent_dictionary_image.bin";
+    emptySpec.allow_missing_dictionary = true;
+    auto emptyOpened = yivacy::openYivacyEngine(emptySpec);
+    REQUIRE(emptyOpened.error_code == YIVACY_OK);
+    REQUIRE(emptyOpened.engine != nullptr);
+    REQUIRE(yivacy_engine_dictionary_size(emptyOpened.engine.get()) == 0);
     return 0;
 }
 
@@ -208,6 +227,14 @@ int testCorePinyinAndPartialSelection(const std::string &dictPath) {
     REQUIRE(commitView->committed.has_commit);
     REQUIRE(std::string(commitView->committed.text).find("你好") == 0);
     REQUIRE(commitView->status == YIVACY_SNAPSHOT_STATUS_IDLE);
+
+    // 5. External left context via yivacy_session_set_left_context
+    REQUIRE(yivacy_session_set_left_context(session.get(), "我们今天去") == YIVACY_OK);
+    REQUIRE(yivacy_session_edit_insert_text(session.get(), "gongyuan", nullptr) == YIVACY_OK);
+    snap = refreshSync(session.get());
+    REQUIRE(snap != nullptr);
+    REQUIRE(snapshotHasCandidateText(snap.get(), "公园"));
+    REQUIRE(yivacy_session_reset(session.get(), nullptr) == YIVACY_OK);
 
     return 0;
 }
@@ -420,8 +447,9 @@ int testNeuralRerankerLongSentenceAndLeftContext(const std::string &dictPath) {
         return 1;
     }
 
-    // 2. Commit first phrase to establish left context, then rerank another long sentence.
+    // 2. Set left context via external surrounding-text API, then rerank another long sentence.
     REQUIRE(yivacy_session_commit(session.get(), nullptr) == YIVACY_OK);
+    REQUIRE(yivacy_session_set_left_context(session.get(), "今天天气真不错，") == YIVACY_OK);
     REQUIRE(yivacy_session_edit_insert_text(session.get(), "womenyiqiqugongyuanba", nullptr) ==
             YIVACY_OK);
     return runQueryAndCheckOnnx(session.get());
@@ -463,21 +491,36 @@ int testLearningStorePersistenceAndMaintenance(const std::string &dictPath) {
         REQUIRE(yivacy_learning_store_flush(store.get()) == YIVACY_OK);
     }
 
-    // Reopen persisted user.db and verify export / clear / merge round-trip.
+    // Reopen persisted user.db and verify export / list / delete / clear / merge round-trip.
     {
         uint32_t openErr = YIVACY_OK;
         auto store = yivacy::openLearningStore(dbPath, &openErr);
         REQUIRE(openErr == YIVACY_OK);
         REQUIRE(store != nullptr);
 
-        uint8_t *exportPtr = nullptr;
-        size_t exportLen = 0;
-        REQUIRE(yivacy_learning_store_export_json(store.get(), &exportPtr, &exportLen) ==
+        YivacyBuffer *rawExport = nullptr;
+        REQUIRE(yivacy_learning_store_export_json(store.get(), &rawExport) == YIVACY_OK);
+        std::string exportJson;
+        REQUIRE(readBufferString(rawExport, &exportJson));
+        REQUIRE(exportJson.size() > 2);
+        std::vector<uint8_t> backup(exportJson.begin(), exportJson.end());
+
+        YivacyBuffer *rawList = nullptr;
+        REQUIRE(yivacy_learning_store_list_entries(
+                    store.get(), YIVACY_USER_CLEAR_FREQUENCY, 0, 20, &rawList) == YIVACY_OK);
+        std::string listJson;
+        REQUIRE(readBufferString(rawList, &listJson));
+        REQUIRE(listJson.find("nihao") != std::string::npos);
+
+        REQUIRE(yivacy_learning_store_delete_entry(
+                    store.get(), YIVACY_USER_CLEAR_ALL, "nihao", "你好") == YIVACY_OK);
+        YivacyBuffer *rawListAfterDelete = nullptr;
+        REQUIRE(yivacy_learning_store_list_entries(
+                    store.get(), YIVACY_USER_CLEAR_FREQUENCY, 0, 20, &rawListAfterDelete) ==
                 YIVACY_OK);
-        REQUIRE(exportPtr != nullptr);
-        REQUIRE(exportLen > 2);
-        std::vector<uint8_t> backup(exportPtr, exportPtr + exportLen);
-        yivacy_buffer_free(exportPtr, exportLen);
+        std::string afterJson;
+        REQUIRE(readBufferString(rawListAfterDelete, &afterJson));
+        REQUIRE(afterJson.find("\"nihao\"") == std::string::npos);
 
         REQUIRE(yivacy_learning_store_clear(store.get(), YIVACY_USER_CLEAR_ALL) == YIVACY_OK);
         REQUIRE(yivacy_learning_store_merge_json(store.get(), backup.data(), backup.size()) ==
@@ -515,6 +558,7 @@ int testConfigParameterCombinations(const std::string &dictPath) {
         spec.params.reranker_enabled = false;
         spec.params.reranker_context_enabled = false;
         spec.params.learning_enabled = (edits != 0);
+        spec.params.learning_max_auto_learn_chars = edits * 3;
 
         auto opened = yivacy::openYivacyEngine(spec);
         REQUIRE(opened.error_code == YIVACY_OK);
