@@ -35,7 +35,7 @@
         <activity
             android:name=".PluginManifestActivity"
             android:exported="true"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            android:theme="@style/Theme.YivacyPlugin.Transparent">
             <intent-filter>
                 <action android:name="${mainApplicationId}.plugin.MANIFEST" />
             </intent-filter>
