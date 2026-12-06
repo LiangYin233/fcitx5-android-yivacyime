@@ -228,7 +228,7 @@ private fun DictionaryCard(
             library != null -> SupportingText("暂无已导入词库。")
         }
         if (dictionaries.any { it.rows == 0L }) ZeroRowsWarning()
-        SupportingText("简繁转换、模糊音、候选标签、每页候选数等输入设置可在 Fcitx5「字在输入法」设置或键盘工具栏「⋯」中调节。")
+        SupportingText("简繁转换、模糊音、候选标签等输入设置可在 Fcitx5「字在输入法」设置或键盘工具栏「⋯」中调节。")
     }
 }
 

@@ -66,27 +66,9 @@ bool isComposingInputChar(uint32_t cp) {
 bool handleCandidateListKey(fcitx::InputContext *ic,
                             const fcitx::Key &key,
                             const std::shared_ptr<fcitx::CandidateList> &candidateList,
-                            bool inDigitMode,
-                            bool allowPageUpDown,
-                            bool allowMinusEquals) {
+                            bool inDigitMode) {
     if (!candidateList || candidateList->empty()) {
         return false;
-    }
-    if ((allowPageUpDown && key.check(FcitxKey_Page_Up)) ||
-        (allowMinusEquals && !inDigitMode && key.check(FcitxKey_minus))) {
-        if (auto *pageable = candidateList->toPageable(); pageable && pageable->hasPrev()) {
-            pageable->prev();
-            ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
-        }
-        return true;
-    }
-    if ((allowPageUpDown && key.check(FcitxKey_Page_Down)) ||
-        (allowMinusEquals && !inDigitMode && key.check(FcitxKey_equal))) {
-        if (auto *pageable = candidateList->toPageable(); pageable && pageable->hasNext()) {
-            pageable->next();
-            ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
-        }
-        return true;
     }
     if (key.check(FcitxKey_Up)) {
         if (auto *movable = candidateList->toCursorMovable()) {
@@ -357,8 +339,7 @@ void YivacyState::renderSnapshot(const YivacySnapshot *snapshot, bool updateCand
     if (updateCandidates) {
         if (view->candidate_count > 0 && view->candidates) {
             auto candidateList = std::make_unique<fcitx::CommonCandidateList>();
-            const int pageSize = addon_ ? std::clamp(*addon_->config().candidatesPerPage, 1, 9) : 9;
-            candidateList->setPageSize(pageSize);
+            candidateList->setPageSize(9);
             candidateList->setSelectionKey(fcitx::Key::keyListFromString("1 2 3 4 5 6 7 8 9"));
             candidateList->setLayoutHint(fcitx::CandidateLayoutHint::Horizontal);
             candidateList->setCursorIncludeUnselected(false);
@@ -990,8 +971,7 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
             keyEvent.filterAndAccept();
             return;
         }
-        if (handleCandidateListKey(ic, key, candidateList, inDigitMode,
-                                   *config_.pagingPageUpDown, *config_.pagingMinusEquals)) {
+        if (handleCandidateListKey(ic, key, candidateList, inDigitMode)) {
             keyEvent.filterAndAccept();
             return;
         }
