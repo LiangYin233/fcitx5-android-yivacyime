@@ -45,11 +45,7 @@ jobs:
       - name: Set up Android SDK, NDK, and CMake
         uses: android-actions/setup-android@v3
         with:
-          packages: |
-            platforms;android-36
-            build-tools;36.1.0
-            ndk;28.0.13004108
-            cmake;3.31.6
+          packages: platforms;android-36 build-tools;36.1.0 ndk;28.0.13004108 cmake;3.31.6
 
       - name: Install Rust 1.96.0 and Android targets
         uses: dtolnay/rust-toolchain@master
