@@ -1,0 +1,3 @@
+[submodule "third_party/yivacy-ime"]
+	path = third_party/yivacy-ime
+	url = git@github.com:LiangYin233/YivacyIME.git

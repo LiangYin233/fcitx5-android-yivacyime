@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <queries>
+        <package android:name="${mainApplicationId}" />
+    </queries>
+
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+
+    <application
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name">
+        <meta-data
+            android:name="org.fcitx.fcitx5.android.plugin.METADATA"
+            android:resource="@xml/plugin" />
+
+        <activity
+            android:name=".PluginManifestActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="${mainApplicationId}.plugin.MANIFEST" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

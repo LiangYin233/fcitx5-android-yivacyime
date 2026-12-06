@@ -1,0 +1,15 @@
+.deps/
+.gradle/
+.cxx/
+build/
+app/build/
+native/build*/
+local.properties
+app/src/main/jniLibs/
+app/src/main/assets/descriptor.json
+app/src/main/assets/usr/share/fcitx5/yivacy/dictionary.bin
+app/src/main/assets/usr/share/fcitx5/yivacy/reranker/
+*.apk
+*.aab
+.idea/
+*.iml

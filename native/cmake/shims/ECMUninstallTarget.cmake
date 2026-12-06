@@ -1,0 +1,1 @@
+# Minimal shim for ECMUninstallTarget
