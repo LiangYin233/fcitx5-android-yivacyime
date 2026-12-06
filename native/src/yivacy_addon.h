@@ -90,6 +90,7 @@ public:
                   fcitx::KeyEvent &keyEvent) override;
 
     const fcitx::Configuration *getConfig() const override { return &config_; }
+    const YivacyConfig &config() const noexcept { return config_; }
     void setConfig(const fcitx::RawConfig &raw) override;
     void reloadConfig() override;
     void save() override;
@@ -149,6 +150,9 @@ private:
     OpenCCProfileOption lastTraditionalProfile_ = OpenCCProfileOption::S2T;
     FileSignature loadedDictSig_;
     FileSignature loadedOctagramSig_;
+    RuntimeParameters loadedRuntimeParams_{};
+    bool loadedOctagramEnabled_ = true;
+    bool hasLoadedEngineConfig_ = false;
 };
 
 class YivacyAddonFactory final : public fcitx::AddonFactory {

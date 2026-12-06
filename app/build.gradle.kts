@@ -30,8 +30,8 @@ android {
         applicationId = "org.fcitx.fcitx5.android.plugin.yivacy"
         minSdk = if (enableReranker) 24 else 23
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.1.5"
+        versionCode = 7
+        versionName = "0.2.0"
 
         @Suppress("UnstableApiUsage")
         externalNativeBuild {

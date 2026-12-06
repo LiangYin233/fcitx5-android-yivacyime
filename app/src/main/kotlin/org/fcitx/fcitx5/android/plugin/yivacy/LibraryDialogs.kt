@@ -5,7 +5,9 @@ import android.content.ClipboardManager
 import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -13,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,6 +40,9 @@ internal fun LibraryDialogs(
     progress: String?,
     confirmation: Confirmation?,
     onDismissConfirmation: () -> Unit,
+    clearUserScopeDialog: Boolean,
+    onDismissClearUserScope: () -> Unit,
+    onConfirmClearUserScope: (UserDictionaryClearScope) -> Unit,
     notice: Notice?,
     onDismissNotice: () -> Unit,
     onAuthorize: () -> Unit,
@@ -58,6 +64,14 @@ internal fun LibraryDialogs(
                 }
             }
         }
+    } else if (clearUserScopeDialog) {
+        ClearUserScopeDialog(
+            onDismiss = onDismissClearUserScope,
+            onSelect = { scope ->
+                onDismissClearUserScope()
+                onConfirmClearUserScope(scope)
+            },
+        )
     } else if (confirmation != null) {
         MessageDialog(
             confirmation.title, confirmation.message, onDismissConfirmation,
@@ -69,6 +83,37 @@ internal fun LibraryDialogs(
     } else if (notice != null) {
         NoticeDialog(notice, onDismissNotice, onAuthorize, onRetryTree)
     }
+}
+
+@Composable
+private fun ClearUserScopeDialog(
+    onDismiss: () -> Unit,
+    onSelect: (UserDictionaryClearScope) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("清空用户词典") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "请选择要清空的范围，此操作无法撤销。",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                UserDictionaryClearScope.entries.forEach { scope ->
+                    OutlinedButton(
+                        onClick = { onSelect(scope) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(scope.label)
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }
 
 @Composable

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.util.Log
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
@@ -27,48 +28,110 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
     var notice by mutableStateOf<Notice?>(null)
         private set
 
-    fun refresh() {
+    private var permanentPageIndex by mutableIntStateOf(0)
+    private var frequencyPageIndex by mutableIntStateOf(0)
+
+    fun refresh(showToastOnDone: Boolean = false) {
         if (progress != null) return
         viewModelScope.launch {
             try {
-                library = withStorage(repository::readState)
+                val state = withStorage {
+                    repository.readState(
+                        pullRemoteUserDb = true,
+                        permanentPageIndex = permanentPageIndex,
+                        frequencyPageIndex = frequencyPageIndex,
+                    )
+                }
+                applySnapshot(state)
+                if (showToastOnDone) {
+                    notice = Notice.Toast("已从本地与 Fcitx5 刷新状态")
+                }
             } catch (error: Throwable) {
                 showFailure("读取词库与模型状态失败", error)
             }
         }
     }
 
-    fun importDictionaries(uris: List<Uri>) = perform("正在导入并处理词库…", "导入词库失败") {
+    fun setUserDictionaryPage(layer: UserDictionaryLayer, nextPage: Int) {
+        if (progress != null) return
+        val clamped = nextPage.coerceAtLeast(0)
+        when (layer) {
+            UserDictionaryLayer.Permanent -> permanentPageIndex = clamped
+            UserDictionaryLayer.Frequency -> frequencyPageIndex = clamped
+        }
+        viewModelScope.launch {
+            try {
+                val state = withStorage {
+                    repository.readState(
+                        pullRemoteUserDb = false,
+                        permanentPageIndex = permanentPageIndex,
+                        frequencyPageIndex = frequencyPageIndex,
+                    )
+                }
+                applySnapshot(state)
+            } catch (error: Throwable) {
+                showFailure("切换${layer.title}分页失败", error)
+            }
+        }
+    }
+
+    fun importDictionaries(uris: List<Uri>) = perform("正在导入并处理词库…", "导入词库失败", pullRemoteUserDb = false) {
         repository.importDictionaries(uris)
     }
 
-    fun importOctagram(uri: Uri) = perform("正在导入 Octagram 模型…", "导入模型失败") {
+    fun importOctagram(uri: Uri) = perform("正在导入 Octagram 模型…", "导入模型失败", pullRemoteUserDb = false) {
         repository.importOctagram(uri)
     }
 
-    fun authorize(data: Intent) = perform("正在授权并同步到 Fcitx5…", "授权或同步失败") {
+    fun authorize(data: Intent) = perform("正在授权并同步到 Fcitx5…", "授权或同步失败", pullRemoteUserDb = true) {
         repository.authorizeAndSync(data)
     }
 
-    fun rebuild() = perform("正在编译词库…", "词库编译失败") {
+    fun rebuild() = perform("正在编译词库…", "词库编译失败", pullRemoteUserDb = false) {
         repository.compile("词库已重新生成")
     }
 
-    fun removeDictionary(fileName: String) = perform("正在移除词库并重新生成…", "移除词库失败") {
+    fun removeDictionary(fileName: String) = perform("正在移除词库并重新生成…", "移除词库失败", pullRemoteUserDb = false) {
         repository.removeDictionary(fileName)
     }
 
-    fun clearDictionaries() = perform("正在清空词库…", "清空词库失败") {
+    fun clearDictionaries() = perform("正在清空词库…", "清空词库失败", pullRemoteUserDb = false) {
         repository.clearDictionaries()
     }
 
-    fun removeOctagram() = perform("正在移除模型…", "移除模型失败") {
+    fun removeOctagram() = perform("正在移除模型…", "移除模型失败", pullRemoteUserDb = false) {
         repository.removeOctagram()
     }
 
-    fun export(uri: Uri, fileName: String) = perform("正在导出 $fileName…", "导出失败") {
+    fun export(uri: Uri, fileName: String) = perform("正在导出 $fileName…", "导出失败", pullRemoteUserDb = false) {
         repository.export(uri, fileName)
     }
+
+    fun importUserDictionary(uri: Uri) = perform("正在导入用户词典…", "导入用户词典失败", pullRemoteUserDb = false) {
+        repository.importUserDictionary(uri)
+    }
+
+    fun exportUserDictionary(uri: Uri) = perform("正在导出用户词典…", "导出用户词典失败", pullRemoteUserDb = false) {
+        repository.exportUserDictionary(uri)
+    }
+
+    fun exportUserData(uri: Uri) = perform("正在导出用户数据备份…", "导出用户数据失败", pullRemoteUserDb = false) {
+        repository.exportUserData(uri)
+    }
+
+    fun importUserData(uri: Uri) = perform("正在合并用户数据备份…", "恢复用户数据失败", pullRemoteUserDb = false) {
+        repository.importUserData(uri)
+    }
+
+    fun deleteUserEntry(layer: UserDictionaryLayer, code: String, text: String) =
+        perform("正在删除词条…", "删除词条失败", pullRemoteUserDb = false) {
+            repository.deleteUserEntry(layer, code, text)
+        }
+
+    fun clearUserDictionary(scope: UserDictionaryClearScope) =
+        perform("正在清空用户词典…", "清空用户词典失败", pullRemoteUserDb = false) {
+            repository.clearUserDictionary(scope)
+        }
 
     fun dismissNotice() {
         notice = null
@@ -82,7 +145,18 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
         notice = failureNotice(title, error)
     }
 
-    private fun perform(message: String, failureTitle: String, operation: suspend () -> Notice) {
+    private fun applySnapshot(state: LibraryState) {
+        library = state
+        permanentPageIndex = state.userDictionary.permanentPage.pageIndex
+        frequencyPageIndex = state.userDictionary.frequencyPage.pageIndex
+    }
+
+    private fun perform(
+        message: String,
+        failureTitle: String,
+        pullRemoteUserDb: Boolean,
+        operation: suspend () -> Notice,
+    ) {
         if (progress != null) return
         progress = message
         viewModelScope.launch {
@@ -94,13 +168,17 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
                         failureNotice(failureTitle, error)
                     }
                     try {
-                        result to repository.readState()
+                        result to repository.readState(
+                            pullRemoteUserDb = pullRemoteUserDb,
+                            permanentPageIndex = permanentPageIndex,
+                            frequencyPageIndex = frequencyPageIndex,
+                        )
                     } catch (error: Throwable) {
                         val refreshError = failureNotice("读取词库与模型状态失败", error)
                         (if (result is Notice.Error) result else refreshError) to null
                     }
                 }
-                if (snapshot != null) library = snapshot
+                if (snapshot != null) applySnapshot(snapshot)
                 notice = result
             } finally {
                 progress = null

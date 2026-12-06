@@ -3,6 +3,7 @@ package org.fcitx.fcitx5.android.plugin.yivacy
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,11 +38,19 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun LibraryRoute() {
         var confirmation by remember { mutableStateOf<Confirmation?>(null) }
+        var clearUserScopeDialog by remember { mutableStateOf(false) }
+
         val pickDictionaries = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
             if (it.isNotEmpty()) model.importDictionaries(it)
         }
         val pickOctagram = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
             if (it != null) model.importOctagram(it)
+        }
+        val pickUserDictionary = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+            if (it != null) model.importUserDictionary(it)
+        }
+        val pickUserData = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+            if (it != null) model.importUserData(it)
         }
         val pickTree = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             if (it.resultCode == Activity.RESULT_OK) it.data?.let(model::authorize)
@@ -52,6 +61,12 @@ class MainActivity : ComponentActivity() {
         val exportOctagram = rememberLauncherForActivityResult(
             ActivityResultContracts.CreateDocument("application/octet-stream"),
         ) { it?.let { uri -> model.export(uri, OCTAGRAM_NAME) } }
+        val exportUserDictionary = rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("application/x-yaml"),
+        ) { it?.let(model::exportUserDictionary) }
+        val exportUserData = rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("application/json"),
+        ) { it?.let(model::exportUserData) }
 
         fun launchTreePicker() = handleFailure("无法打开目录选择器") {
             val intent = FcitxSyncHelper.buildTreePickerIntent(this)
@@ -85,6 +100,7 @@ class MainActivity : ComponentActivity() {
 
         LibraryScreen(
             library = model.library,
+            onRefresh = { model.refresh(showToastOnDone = true) },
             onAuthorize = ::showAuthorizationGuide,
             onOpenFcitx = ::openFcitx,
             onImportDictionary = {
@@ -123,11 +139,36 @@ class MainActivity : ComponentActivity() {
                     "移除", model::removeOctagram,
                 )
             },
+            onImportUserDictionary = {
+                handleFailure("无法打开用户词典选择器") { pickUserDictionary.launch(arrayOf("*/*")) }
+            },
+            onExportUserDictionary = {
+                handleFailure("无法打开文件保存选择器") { exportUserDictionary.launch("yivacy-user.dict.yaml") }
+            },
+            onExportUserData = {
+                handleFailure("无法打开文件保存选择器") { exportUserData.launch("yivacy-user-data.json") }
+            },
+            onImportUserData = {
+                handleFailure("无法打开备份文件选择器") { pickUserData.launch(arrayOf("*/*")) }
+            },
+            onClearUserDictionary = { clearUserScopeDialog = true },
+            onDeleteUserEntry = { layer, entry ->
+                confirmation = Confirmation(
+                    "删除用户词条",
+                    "确定从${layer.title}中删除「${entry.text}」（${entry.code}）吗？",
+                    "删除",
+                ) { model.deleteUserEntry(layer, entry.code, entry.text) }
+            },
+            onChangeUserPage = model::setUserDictionaryPage,
+            onOpenUrl = ::openUrl,
         )
         LibraryDialogs(
             progress = model.progress,
             confirmation = confirmation,
             onDismissConfirmation = { confirmation = null },
+            clearUserScopeDialog = clearUserScopeDialog,
+            onDismissClearUserScope = { clearUserScopeDialog = false },
+            onConfirmClearUserScope = { scope -> model.clearUserDictionary(scope) },
             notice = model.notice,
             onDismissNotice = model::dismissNotice,
             onAuthorize = ::showAuthorizationGuide,
@@ -145,6 +186,10 @@ class MainActivity : ComponentActivity() {
         } else {
             startActivity(launch)
         }
+    }
+
+    private fun openUrl(url: String) = handleFailure("无法打开链接") {
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }
 
     private inline fun handleFailure(title: String, action: () -> Unit) {

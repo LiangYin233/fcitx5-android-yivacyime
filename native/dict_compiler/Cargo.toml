@@ -1,6 +1,6 @@
 [package]
 name = "yivacy-dict-compiler"
-version = "0.1.5"
+version = "0.2.0"
 edition = "2021"
 
 [workspace]
@@ -14,6 +14,8 @@ serde_json = "=1.0.149"
 tempfile = "3"
 yivacy-dict = { path = "../../third_party/yivacy-ime/packages/engine/src/yivacy-dict" }
 yivacy-rime-import = { path = "../../third_party/yivacy-ime/packages/engine/src/yivacy-dict/importer", default-features = false, features = ["compiler"] }
+yivacy-rules = { path = "../../third_party/yivacy-ime/packages/engine/src/yivacy-rules" }
+yivacy-user = { path = "../../third_party/yivacy-ime/packages/engine/src/yivacy-user" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 mimalloc = { version = "0.1.52", default-features = false }

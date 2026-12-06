@@ -1,5 +1,6 @@
 #include "yivacy_addon.h"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 
@@ -65,18 +66,22 @@ bool isComposingInputChar(uint32_t cp) {
 bool handleCandidateListKey(fcitx::InputContext *ic,
                             const fcitx::Key &key,
                             const std::shared_ptr<fcitx::CandidateList> &candidateList,
-                            bool inDigitMode) {
+                            bool inDigitMode,
+                            bool allowPageUpDown,
+                            bool allowMinusEquals) {
     if (!candidateList || candidateList->empty()) {
         return false;
     }
-    if (key.check(FcitxKey_Page_Up) || (!inDigitMode && key.check(FcitxKey_minus))) {
+    if ((allowPageUpDown && key.check(FcitxKey_Page_Up)) ||
+        (allowMinusEquals && !inDigitMode && key.check(FcitxKey_minus))) {
         if (auto *pageable = candidateList->toPageable(); pageable && pageable->hasPrev()) {
             pageable->prev();
             ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
         }
         return true;
     }
-    if (key.check(FcitxKey_Page_Down) || (!inDigitMode && key.check(FcitxKey_equal))) {
+    if ((allowPageUpDown && key.check(FcitxKey_Page_Down)) ||
+        (allowMinusEquals && !inDigitMode && key.check(FcitxKey_equal))) {
         if (auto *pageable = candidateList->toPageable(); pageable && pageable->hasNext()) {
             pageable->next();
             ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
@@ -159,6 +164,74 @@ FileSignature inspectFileSignature(const std::filesystem::path &path) {
                            .count();
     }
     return sig;
+}
+
+std::string formatCandidateComment(const YivacyCandidateView &cand,
+                                     const YivacyCandidateTagsConfig &tags) {
+    std::string comment;
+    auto appendPart = [&comment](const char *part) {
+        if (!part || part[0] == '\0') {
+            return;
+        }
+        if (!comment.empty()) {
+            comment.append(" · ");
+        }
+        comment.append(part);
+    };
+    const uint32_t mask = cand.attributes_mask;
+    if (*tags.gram && (mask & YIVACY_CANDIDATE_ATTR_GRAM) != 0) {
+        appendPart("gram");
+    }
+    if (*tags.user && (mask & YIVACY_CANDIDATE_ATTR_USER) != 0) {
+        appendPart("user");
+    }
+    if (*tags.onnx && (mask & YIVACY_CANDIDATE_ATTR_ONNX) != 0) {
+        appendPart("onnx");
+    }
+    if (*tags.correction && (mask & YIVACY_CANDIDATE_ATTR_CORRECTION) != 0) {
+        appendPart("纠错");
+    }
+    appendPart(cand.annotation);
+    return comment;
+}
+
+std::filesystem::path resolveUserYivacyDir() {
+    const auto userPkgDir =
+        fcitx::StandardPaths::global().userDirectory(fcitx::StandardPathsType::PkgData);
+    return userPkgDir.empty() ? std::filesystem::path{} : (userPkgDir / "yivacy");
+}
+
+bool hasReadyPendingUserDb(const std::filesystem::path &userYivacyDir) {
+    if (userYivacyDir.empty()) {
+        return false;
+    }
+    const auto pendingPath = userYivacyDir / "user.db.pending";
+    std::error_code ec;
+    if (!std::filesystem::exists(pendingPath, ec) ||
+        !std::filesystem::is_regular_file(pendingPath, ec)) {
+        return false;
+    }
+    const auto size = std::filesystem::file_size(pendingPath, ec);
+    return !ec && size >= 100;
+}
+
+void applyPendingUserDb(const std::filesystem::path &userYivacyDir) {
+    if (!hasReadyPendingUserDb(userYivacyDir)) {
+        return;
+    }
+    const auto pendingPath = userYivacyDir / "user.db.pending";
+    const auto dbPath = userYivacyDir / "user.db";
+    std::error_code ec;
+    std::filesystem::remove(userYivacyDir / "user.db-wal", ec);
+    std::filesystem::remove(userYivacyDir / "user.db-shm", ec);
+    std::filesystem::remove(dbPath, ec);
+    std::filesystem::rename(pendingPath, dbPath, ec);
+    if (ec) {
+        FCITX_WARN() << "Failed to apply pending Yivacy user dictionary database: "
+                     << ec.message();
+    } else {
+        FCITX_INFO() << "Applied pending Yivacy user dictionary database: " << dbPath.string();
+    }
 }
 
 const char *kOpenCCActionNames[kOpenCCProfileCount] = {
@@ -284,15 +357,20 @@ void YivacyState::renderSnapshot(const YivacySnapshot *snapshot, bool updateCand
     if (updateCandidates) {
         if (view->candidate_count > 0 && view->candidates) {
             auto candidateList = std::make_unique<fcitx::CommonCandidateList>();
-            candidateList->setPageSize(9);
+            const int pageSize = addon_ ? std::clamp(*addon_->config().candidatesPerPage, 1, 9) : 9;
+            candidateList->setPageSize(pageSize);
             candidateList->setSelectionKey(fcitx::Key::keyListFromString("1 2 3 4 5 6 7 8 9"));
             candidateList->setLayoutHint(fcitx::CandidateLayoutHint::Horizontal);
             candidateList->setCursorIncludeUnselected(false);
             candidateList->setCursorKeepInSamePage(true);
             for (size_t i = 0; i < view->candidate_count; ++i) {
                 const auto &cand = view->candidates[i];
+                const std::string comment = addon_
+                    ? formatCandidateComment(cand, *addon_->config().candidateTags)
+                    : (cand.annotation ? cand.annotation : "");
                 candidateList->append<YivacyCandidateWord>(
-                    addon_, cand.id, cand.text ? cand.text : "", cand.annotation);
+                    addon_, cand.id, cand.text ? cand.text : "",
+                    comment.empty() ? nullptr : comment.c_str());
             }
             if (candidateList->totalSize() > 0) {
                 candidateList->setGlobalCursorIndex(0);
@@ -378,11 +456,11 @@ void YivacyAddon::openEngineFromConfig() {
     learningStore_.reset();
 
 #if YIVACY_ENABLE_LEARNING_STORE
-    if (*config_.learningEnabled) {
-        const auto userPkgDir =
-            fcitx::StandardPaths::global().userDirectory(fcitx::StandardPathsType::PkgData);
-        if (!userPkgDir.empty()) {
-            const auto dbPath = (userPkgDir / "yivacy" / "user.db").string();
+    const auto userYivacyDir = resolveUserYivacyDir();
+    if (!userYivacyDir.empty()) {
+        applyPendingUserDb(userYivacyDir);
+        if (*config_.learningEnabled) {
+            const auto dbPath = (userYivacyDir / "user.db").string();
             uint32_t storeErr = YIVACY_OK;
             learningStore_ = openLearningStore(dbPath, &storeErr);
             if (!learningStore_) {
@@ -396,7 +474,8 @@ void YivacyAddon::openEngineFromConfig() {
 #endif
 
     const auto dictPath = locateYivacyData("yivacy/dictionary.bin");
-    const auto octagramPath = locateYivacyData("yivacy/octagram.gram");
+    const auto octagramPath =
+        *config_.octagramEnabled ? locateYivacyData("yivacy/octagram.gram") : std::filesystem::path{};
     const auto emojiPath = locateYivacyData("yivacy/emoji.json");
     const auto symbolPath = locateYivacyData("yivacy/symbol.json");
 
@@ -429,6 +508,9 @@ void YivacyAddon::openEngineFromConfig() {
 
     spec.params = toRuntimeParameters(config_, kBuildHasReranker);
     spec.learning_store = learningStore_.get();
+    loadedRuntimeParams_ = spec.params;
+    loadedOctagramEnabled_ = *config_.octagramEnabled;
+    hasLoadedEngineConfig_ = true;
 
     EngineOpenResult opened = openYivacyEngine(spec);
     if (!opened.engine && opened.open_stage == YIVACY_OPEN_STAGE_OCTAGRAM &&
@@ -465,9 +547,13 @@ void YivacyAddon::openEngineFromConfig() {
 
 void YivacyAddon::reloadIfDataChanged() {
     const auto dictSig = inspectFileSignature(locateYivacyData("yivacy/dictionary.bin"));
-    const auto octagramSig = inspectFileSignature(locateYivacyData("yivacy/octagram.gram"));
-    if (dictSig != loadedDictSig_ || octagramSig != loadedOctagramSig_) {
-        FCITX_INFO() << "Detected updated Yivacy dictionary/octagram data; reopening engine";
+    const auto octagramSig =
+        *config_.octagramEnabled
+            ? inspectFileSignature(locateYivacyData("yivacy/octagram.gram"))
+            : FileSignature{};
+    const bool pendingUserDb = hasReadyPendingUserDb(resolveUserYivacyDir());
+    if (dictSig != loadedDictSig_ || octagramSig != loadedOctagramSig_ || pendingUserDb) {
+        FCITX_INFO() << "Detected updated Yivacy dictionary/octagram/user data; reopening engine";
         openEngineFromConfig();
     }
 }
@@ -632,7 +718,17 @@ void YivacyAddon::setConfig(const fcitx::RawConfig &raw) {
 
 void YivacyAddon::reloadConfig() {
     fcitx::readAsIni(config_, "conf/yivacy.conf");
-    openEngineFromConfig();
+#if YIVACY_ENABLE_RERANKER
+    constexpr bool kBuildHasReranker = true;
+#else
+    constexpr bool kBuildHasReranker = false;
+#endif
+    const RuntimeParameters nextParams = toRuntimeParameters(config_, kBuildHasReranker);
+    if (!hasLoadedEngineConfig_ ||
+        loadedOctagramEnabled_ != *config_.octagramEnabled ||
+        loadedRuntimeParams_ != nextParams) {
+        openEngineFromConfig();
+    }
     updateActionStates();
 }
 
@@ -659,6 +755,7 @@ void YivacyAddon::activate(const fcitx::InputMethodEntry & /*entry*/,
 void YivacyAddon::deactivate(const fcitx::InputMethodEntry &entry,
                              fcitx::InputContextEvent &event) {
     reset(entry, event);
+    save();
 }
 
 void YivacyAddon::reset(const fcitx::InputMethodEntry & /*entry*/,
@@ -893,7 +990,8 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
             keyEvent.filterAndAccept();
             return;
         }
-        if (handleCandidateListKey(ic, key, candidateList, inDigitMode)) {
+        if (handleCandidateListKey(ic, key, candidateList, inDigitMode,
+                                   *config_.pagingPageUpDown, *config_.pagingMinusEquals)) {
             keyEvent.filterAndAccept();
             return;
         }

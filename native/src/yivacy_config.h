@@ -75,6 +75,62 @@ struct OpenCCProfileOptionAnnotation {
     }
 };
 
+enum class MaxCorrectionEditsOption {
+    Off = 0,
+    One = 1,
+    Two = 2,
+};
+
+struct MaxCorrectionEditsMeta {
+    const char *configName;
+    const char *label;
+    uint8_t edits;
+};
+
+inline constexpr size_t kMaxCorrectionEditsCount = 3;
+
+inline constexpr MaxCorrectionEditsMeta kMaxCorrectionEdits[kMaxCorrectionEditsCount] = {
+    {"0", "关闭拼写纠错", 0},
+    {"1", "最多 1 处容错（默认）", 1},
+    {"2", "最多 2 处容错", 2},
+};
+
+inline void marshallOption(fcitx::RawConfig &config,
+                           const MaxCorrectionEditsOption value) {
+    const auto idx = static_cast<size_t>(value);
+    config = kMaxCorrectionEdits[idx < kMaxCorrectionEditsCount ? idx : 1].configName;
+}
+
+inline bool unmarshallOption(MaxCorrectionEditsOption &value,
+                             const fcitx::RawConfig &config,
+                             bool /*partial*/) {
+    const auto &raw = config.value();
+    for (size_t i = 0; i < kMaxCorrectionEditsCount; ++i) {
+        if (raw == kMaxCorrectionEdits[i].configName) {
+            value = static_cast<MaxCorrectionEditsOption>(i);
+            return true;
+        }
+    }
+    return false;
+}
+
+inline void dumpDescriptionHelper(fcitx::RawConfig &config, MaxCorrectionEditsOption *) {
+    for (size_t i = 0; i < kMaxCorrectionEditsCount; ++i) {
+        config.setValueByPath("Enum/" + std::to_string(i), kMaxCorrectionEdits[i].configName);
+    }
+}
+
+struct MaxCorrectionEditsOptionAnnotation {
+    bool skipDescription() const { return false; }
+    bool skipSave() const { return false; }
+    void dumpDescription(fcitx::RawConfig &config) const {
+        for (size_t i = 0; i < kMaxCorrectionEditsCount; ++i) {
+            config.setValueByPath("EnumI18n/" + std::to_string(i), kMaxCorrectionEdits[i].label);
+        }
+        config.setValueByPath("Tooltip", "允许拼音输入容错纠错的最大编辑数");
+    }
+};
+
 FCITX_CONFIGURATION(
     YivacyFuzzyConfig,
     fcitx::Option<bool> zhZ{this, "ZhZ", "zh / z", false};
@@ -87,12 +143,26 @@ FCITX_CONFIGURATION(
     fcitx::Option<bool> fh{this, "FH", "f / h", false};
 );
 
+FCITX_CONFIGURATION(
+    YivacyCandidateTagsConfig,
+    fcitx::Option<bool> gram{this, "Gram", "gram（搭配模型）", true};
+    fcitx::Option<bool> user{this, "User", "user（用户词典）", true};
+    fcitx::Option<bool> onnx{this, "Onnx", "onnx（神经重排）", true};
+    fcitx::Option<bool> correction{this, "Correction", "纠错（拼写纠错）", true};
+);
+
 using BoolTooltipOption =
     fcitx::OptionWithAnnotation<bool, fcitx::ToolTipAnnotation>;
+using IntRangeTooltipOption =
+    fcitx::Option<int, fcitx::IntConstrain, fcitx::DefaultMarshaller<int>, fcitx::ToolTipAnnotation>;
 using FuzzyTooltipOption =
     fcitx::OptionWithAnnotation<YivacyFuzzyConfig, fcitx::ToolTipAnnotation>;
+using CandidateTagsTooltipOption =
+    fcitx::OptionWithAnnotation<YivacyCandidateTagsConfig, fcitx::ToolTipAnnotation>;
 using OpenCCOption =
     fcitx::OptionWithAnnotation<OpenCCProfileOption, OpenCCProfileOptionAnnotation>;
+using CorrectionEditsOption =
+    fcitx::OptionWithAnnotation<MaxCorrectionEditsOption, MaxCorrectionEditsOptionAnnotation>;
 
 FCITX_CONFIGURATION(
     YivacyConfig,
@@ -106,6 +176,8 @@ FCITX_CONFIGURATION(
         this, "AbbrevZhChSh", "zh / ch / sh 简拼", true,
         fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
         fcitx::ToolTipAnnotation("使用双字母声母简拼；末尾拼音补全始终保留")};
+    CorrectionEditsOption maxCorrectionEdits{
+        this, "MaxCorrectionEdits", "拼写纠错", MaxCorrectionEditsOption::One};
     FuzzyTooltipOption fuzzy{
         this, "Fuzzy", "模糊音", YivacyFuzzyConfig{},
         fcitx::NoConstrain<YivacyFuzzyConfig>(),
@@ -123,6 +195,24 @@ FCITX_CONFIGURATION(
     OpenCCOption openccProfile{
         this, "OpenCCProfile", "输出字形", OpenCCProfileOption::Unchanged};
 
+    CandidateTagsTooltipOption candidateTags{
+        this, "CandidateTags", "候选标签显示", YivacyCandidateTagsConfig{},
+        fcitx::NoConstrain<YivacyCandidateTagsConfig>(),
+        fcitx::DefaultMarshaller<YivacyCandidateTagsConfig>(),
+        fcitx::ToolTipAnnotation("选择要在候选中显示的来源、模型与纠错标签")};
+    IntRangeTooltipOption candidatesPerPage{
+        this, "CandidatesPerPage", "每页候选上限", 9,
+        fcitx::IntConstrain(1, 9), fcitx::DefaultMarshaller<int>(),
+        fcitx::ToolTipAnnotation("候选分页每页显示的候选词数量（1–9）")};
+    BoolTooltipOption pagingPageUpDown{
+        this, "PagingPageUpDown", "Page Up / Page Down 翻页", true,
+        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
+        fcitx::ToolTipAnnotation("外接键盘中文输入时使用 Page Up / Page Down 翻页")};
+    BoolTooltipOption pagingMinusEquals{
+        this, "PagingMinusEquals", "- / = 翻页", true,
+        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
+        fcitx::ToolTipAnnotation("外接键盘中文输入时使用减号 / 等号键翻页")};
+
     BoolTooltipOption rerankerEnabled{
         this, "RerankerEnabled", "YivacyIME-LM 神经重排", true,
         fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
@@ -131,6 +221,10 @@ FCITX_CONFIGURATION(
         this, "RerankerContextEnabled", "神经重排会话内连续上屏上下文", true,
         fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
         fcitx::ToolTipAnnotation("结合同会话最近已上屏文字做端侧条件重排")};
+    BoolTooltipOption octagramEnabled{
+        this, "OctagramEnabled", "启用 Octagram 搭配模型", true,
+        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
+        fcitx::ToolTipAnnotation("加载已同步的 octagram.gram 搭配模型，提升长句召回")};
     BoolTooltipOption octagramContextEnabled{
         this, "OctagramContextEnabled", "Octagram 会话内连续上屏上下文", false,
         fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
@@ -140,7 +234,9 @@ FCITX_CONFIGURATION(
 inline RuntimeParameters toRuntimeParameters(const YivacyConfig &cfg,
                                               bool allowReranker) {
     RuntimeParameters p;
-    p.max_correction_edits = 1;
+    const auto editsIdx = static_cast<size_t>(*cfg.maxCorrectionEdits);
+    p.max_correction_edits =
+        kMaxCorrectionEdits[editsIdx < kMaxCorrectionEditsCount ? editsIdx : 1].edits;
     p.abbrev_first_letter = *cfg.abbrevFirstLetter;
     p.abbrev_zh_ch_sh = *cfg.abbrevZhChSh;
     p.fuzzy.zh_z = *cfg.fuzzy->zhZ;

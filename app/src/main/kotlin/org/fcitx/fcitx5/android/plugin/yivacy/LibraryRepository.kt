@@ -17,9 +17,45 @@ import java.util.UUID
 
 internal const val DICTIONARY_NAME = "dictionary.bin"
 internal const val OCTAGRAM_NAME = "octagram.gram"
+internal const val USER_DB_NAME = "user.db"
+internal const val USER_DB_WAL_NAME = "user.db-wal"
+internal const val USER_DB_SHM_NAME = "user.db-shm"
+internal const val USER_DB_PENDING_NAME = "user.db.pending"
+internal const val USER_DICT_PAGE_SIZE = 8
+
+internal enum class UserDictionaryLayer(val wireId: Int, val title: String, val frequencyHeader: String, val emptyText: String) {
+    Permanent(1, "用户词典记忆", "频次", "暂无永久词条"),
+    Frequency(0, "智能调频记忆", "使用次数", "暂无调频记录"),
+}
+
+internal enum class UserDictionaryClearScope(val wireId: Int, val label: String) {
+    All(2, "全部用户词条与调频记录"),
+    Permanent(1, "仅用户词典记忆"),
+    Frequency(0, "仅智能调频记忆"),
+}
 
 internal data class DictionaryEntry(val fileName: String, val name: String, val rows: Long, val bytes: Long)
 internal data class OctagramModel(val name: String, val bytes: Long)
+
+internal data class UserDictionaryEntry(
+    val code: String,
+    val text: String,
+    val frequency: Long?,
+)
+
+internal data class UserDictionaryPageData(
+    val layer: UserDictionaryLayer,
+    val pageIndex: Int,
+    val totalCount: Long,
+    val entries: List<UserDictionaryEntry>,
+)
+
+internal data class UserDictionaryState(
+    val permanentCount: Long,
+    val frequencyCount: Long,
+    val permanentPage: UserDictionaryPageData,
+    val frequencyPage: UserDictionaryPageData,
+)
 
 internal data class LibraryState(
     val dictionaries: List<DictionaryEntry>,
@@ -28,6 +64,8 @@ internal data class LibraryState(
     val hasCompiledBin: Boolean,
     val octagram: OctagramModel?,
     val authorized: Boolean,
+    val engineVersion: String,
+    val userDictionary: UserDictionaryState,
 )
 
 internal sealed interface Notice {
@@ -44,10 +82,19 @@ internal class LibraryRepository(private val context: Context) {
     private val dictBin = File(buildDir, DICTIONARY_NAME)
     private val manifestFile = File(buildDir, "manifest.json")
     private val octagramFile = File(context.filesDir, OCTAGRAM_NAME)
+    private val userCacheDir = File(context.filesDir, "user_cache")
+    private val userCacheDb = File(userCacheDir, USER_DB_NAME)
+    private val userLocalDir = File(context.filesDir, "user")
+    private val userLocalDb = File(userLocalDir, USER_DB_NAME)
     private val resolver = context.contentResolver
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private var cachedEngineVersion: String? = null
 
-    fun readState(): LibraryState {
+    fun readState(
+        pullRemoteUserDb: Boolean,
+        permanentPageIndex: Int,
+        frequencyPageIndex: Int,
+    ): LibraryState {
         val manifest = readManifest()
         val entries = manifest?.optJSONArray("files").objects().associateBy { it.optString("file") }
         val dictionaries = listDictionaries().map { file ->
@@ -68,9 +115,123 @@ internal class LibraryRepository(private val context: Context) {
         } else {
             null
         }
+        val authorized = FcitxSyncHelper.getAuthorizedTreeUri(context) != null
+        if (pullRemoteUserDb) {
+            refreshUserCacheFromSource()
+        }
+        val userDictionary = queryUserCacheState(permanentPageIndex, frequencyPageIndex)
         return LibraryState(
-            dictionaries, directBin, manifest?.optLong("total_rows"), hasCompiledBin, octagram,
-            FcitxSyncHelper.getAuthorizedTreeUri(context) != null,
+            dictionaries = dictionaries,
+            directBin = directBin,
+            totalRows = manifest?.optLong("total_rows"),
+            hasCompiledBin = hasCompiledBin,
+            octagram = octagram,
+            authorized = authorized,
+            engineVersion = readEngineVersion(),
+            userDictionary = userDictionary,
+        )
+    }
+
+    private fun readEngineVersion(): String {
+        cachedEngineVersion?.let { return it }
+        return try {
+            val json = JSONObject(YivacyDictCompiler.engineVersion())
+            json.optString("version", "—").takeIf(String::isNotEmpty) ?: "—"
+        } catch (_: Throwable) {
+            "—"
+        }.also { cachedEngineVersion = it }
+    }
+
+    private fun refreshUserCacheFromSource() {
+        val treeUri = FcitxSyncHelper.getAuthorizedTreeUri(context)
+        if (treeUri != null) {
+            pullUserDbIntoDir(treeUri, userCacheDir, userCacheDb)
+            return
+        }
+        clearDirUserDb(userCacheDir)
+        if (userLocalDb.isFile) {
+            userCacheDir.mkdirs()
+            userLocalDb.copyTo(userCacheDb, overwrite = true)
+        }
+    }
+
+    private fun pullUserDbIntoDir(treeUri: Uri, targetDir: File, targetDb: File) {
+        clearDirUserDb(targetDir)
+        targetDir.mkdirs()
+        if (FcitxSyncHelper.existsFileInFcitx(context, treeUri, USER_DB_PENDING_NAME)) {
+            FcitxSyncHelper.copyFileFromFcitx(context, treeUri, USER_DB_PENDING_NAME, targetDb)
+            return
+        }
+        if (FcitxSyncHelper.existsFileInFcitx(context, treeUri, USER_DB_NAME)) {
+            FcitxSyncHelper.copyFileFromFcitx(context, treeUri, USER_DB_NAME, targetDb)
+            FcitxSyncHelper.copyFileFromFcitx(
+                context,
+                treeUri,
+                USER_DB_WAL_NAME,
+                File(targetDir, USER_DB_WAL_NAME),
+            )
+            return
+        }
+        if (userLocalDb.isFile) {
+            userLocalDb.copyTo(targetDb, overwrite = true)
+        }
+    }
+
+    private fun clearDirUserDb(dir: File) {
+        File(dir, USER_DB_NAME).delete()
+        File(dir, USER_DB_WAL_NAME).delete()
+        File(dir, USER_DB_SHM_NAME).delete()
+    }
+
+    private fun queryUserCacheState(
+        permanentPageIndex: Int,
+        frequencyPageIndex: Int,
+    ): UserDictionaryState {
+        if (!userCacheDb.isFile) {
+            return UserDictionaryState(
+                permanentCount = 0,
+                frequencyCount = 0,
+                permanentPage = UserDictionaryPageData(UserDictionaryLayer.Permanent, 0, 0, emptyList()),
+                frequencyPage = UserDictionaryPageData(UserDictionaryLayer.Frequency, 0, 0, emptyList()),
+            )
+        }
+        val counts = requireOkJson(YivacyDictCompiler.userDictCounts(userCacheDb), "读取用户词典计数失败")
+        val permanentCount = counts.optLong("permanent_count", 0L)
+        val frequencyCount = counts.optLong("frequency_count", 0L)
+        val permanentPage = readLayerPage(UserDictionaryLayer.Permanent, permanentPageIndex, permanentCount)
+        val frequencyPage = readLayerPage(UserDictionaryLayer.Frequency, frequencyPageIndex, frequencyCount)
+        return UserDictionaryState(
+            permanentCount = permanentPage.totalCount,
+            frequencyCount = frequencyPage.totalCount,
+            permanentPage = permanentPage,
+            frequencyPage = frequencyPage,
+        )
+    }
+
+    private fun readLayerPage(
+        layer: UserDictionaryLayer,
+        requestedPage: Int,
+        knownCount: Long,
+    ): UserDictionaryPageData {
+        val pageCount = if (knownCount <= 0) 0 else ((knownCount - 1) / USER_DICT_PAGE_SIZE + 1).toInt()
+        val effectivePage = if (pageCount == 0) 0 else requestedPage.coerceIn(0, pageCount - 1)
+        val offset = effectivePage.toLong() * USER_DICT_PAGE_SIZE
+        val json = requireOkJson(
+            YivacyDictCompiler.userDictPage(userCacheDb, layer.wireId, offset, USER_DICT_PAGE_SIZE),
+            "读取${layer.title}失败",
+        )
+        val entries = json.optJSONArray("entries").objects().map { obj ->
+            UserDictionaryEntry(
+                code = obj.optString("code"),
+                text = obj.optString("text"),
+                frequency = if (obj.isNull("frequency")) null else obj.optLong("frequency"),
+            )
+        }
+        return UserDictionaryPageData(
+            layer = layer,
+            pageIndex = effectivePage,
+            totalCount = json.optLong("total_count", knownCount),
+            entries = entries,
         )
     }
 
@@ -194,6 +355,157 @@ internal class LibraryRepository(private val context: Context) {
         return Notice.Toast("Octagram 模型已移除")
     }
 
+    fun importUserDictionary(uri: Uri): Notice {
+        val name = sanitizeFileName(queryDisplayName(uri))
+        if (!name.endsWith(".dict.yaml", true)) {
+            return Notice.Error("不支持的词典文件", "请选择 .dict.yaml 格式的 Rime 词典文件。")
+        }
+        return withUserStagingFile(".import-", ".dict.yaml") { stagingYaml ->
+            copyUriToFile(uri, stagingYaml)
+            mutateUserDb("用户词典导入失败") { workDb ->
+                val result = requireOkJson(
+                    YivacyDictCompiler.userDictImportYaml(
+                        workDb,
+                        dictBin.takeIf(File::isFile),
+                        stagingYaml,
+                    ),
+                    "导入用户词典失败",
+                )
+                val added = result.optLong("added")
+                val freqUpdates = result.optLong("frequency_updates")
+                val duplicates = result.optLong("duplicates")
+                val unsupported = result.optLong("unsupported")
+                "新增 $added 条，计入调频 $freqUpdates 条，跳过重复 $duplicates 条、不支持 $unsupported 条"
+            }
+        }
+    }
+
+    fun deleteUserEntry(layer: UserDictionaryLayer, code: String, text: String): Notice =
+        mutateUserDb("删除词条失败") { workDb ->
+            requireOkJson(
+                YivacyDictCompiler.userDictDeleteEntry(workDb, layer.wireId, code, text),
+                "删除词条失败",
+            )
+            "词条已删除"
+        }
+
+    fun clearUserDictionary(scope: UserDictionaryClearScope): Notice =
+        mutateUserDb("清空用户词典失败") { workDb ->
+            requireOkJson(
+                YivacyDictCompiler.userDictClear(workDb, scope.wireId),
+                "清空用户词典失败",
+            )
+            "用户词典已清空"
+        }
+
+    fun exportUserDictionary(target: Uri): Notice {
+        refreshUserCacheFromSource()
+        return withUserStagingFile(".export-", ".dict.yaml") { stagingYaml ->
+            val result = requireOkJson(
+                YivacyDictCompiler.userDictExportYaml(userCacheDb, stagingYaml),
+                "导出用户词典失败",
+            )
+            writeFileToUri(stagingYaml, target)
+            val skipped = result.optLong("skipped")
+            Notice.Toast(
+                if (skipped > 0) "用户词典已导出，跳过不支持的词条 $skipped 条" else "用户词典已导出",
+            )
+        }
+    }
+
+    fun exportUserData(target: Uri): Notice {
+        refreshUserCacheFromSource()
+        return withUserStagingFile(".export-", ".json") { stagingJson ->
+            requireOkJson(
+                YivacyDictCompiler.userDictExportJson(userCacheDb, stagingJson),
+                "导出用户数据失败",
+            )
+            writeFileToUri(stagingJson, target)
+            Notice.Toast("用户数据备份已导出")
+        }
+    }
+
+    fun importUserData(uri: Uri): Notice {
+        val name = sanitizeFileName(queryDisplayName(uri))
+        if (!name.endsWith(".json", true)) {
+            return Notice.Error("不支持的备份文件", "请选择由字在输入法导出的 .json 用户数据备份文件。")
+        }
+        return withUserStagingFile(".merge-", ".json") { stagingJson ->
+            copyUriToFile(uri, stagingJson)
+            mutateUserDb("恢复用户数据失败") { workDb ->
+                val result = requireOkJson(
+                    YivacyDictCompiler.userDictMergeJson(workDb, stagingJson),
+                    "合并用户数据备份失败",
+                )
+                val report = result.optJSONObject("report")
+                val perm = report?.optJSONObject("permanent")
+                val freq = report?.optJSONObject("frequency")
+                val added = (perm?.optLong("added") ?: 0L) + (freq?.optLong("added") ?: 0L)
+                val updated = (perm?.optLong("updated") ?: 0L) + (freq?.optLong("updated") ?: 0L)
+                "已合并用户数据备份（新增词条 $added 条，更新 $updated 条）"
+            }
+        }
+    }
+
+    private inline fun <T> withUserStagingFile(prefix: String, suffix: String, block: (File) -> T): T {
+        userCacheDir.mkdirs()
+        val staging = File(userCacheDir, "$prefix${UUID.randomUUID()}$suffix")
+        return try {
+            block(staging)
+        } finally {
+            staging.delete()
+        }
+    }
+
+    private fun mutateUserDb(failureTitle: String, action: (workDb: File) -> String): Notice {
+        val workDir = File(userCacheDir, ".work-${UUID.randomUUID()}")
+        workDir.mkdirs()
+        val workDb = File(workDir, USER_DB_NAME)
+        return try {
+            val treeUri = FcitxSyncHelper.getAuthorizedTreeUri(context)
+            if (treeUri != null) {
+                pullUserDbIntoDir(treeUri, workDir, workDb)
+            } else if (userLocalDb.isFile) {
+                userLocalDb.copyTo(workDb, overwrite = true)
+            }
+            val message = action(workDb)
+            publishUpdatedUserDb(workDb, treeUri, message)
+        } catch (error: UserOperationException) {
+            Notice.Error(failureTitle, error.message ?: failureTitle)
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    private fun publishUpdatedUserDb(workDb: File, treeUri: Uri?, message: String): Notice {
+        clearDirUserDb(userCacheDir)
+        userCacheDir.mkdirs()
+        if (workDb.isFile) {
+            workDb.copyTo(userCacheDb, overwrite = true)
+        }
+        if (treeUri == null) {
+            clearDirUserDb(userLocalDir)
+            if (userCacheDb.isFile) {
+                userLocalDir.mkdirs()
+                userCacheDb.copyTo(userLocalDb, overwrite = true)
+            }
+            return Notice.NeedsAuthorization(message)
+        }
+        return try {
+            if (userCacheDb.isFile) {
+                FcitxSyncHelper.syncFileToFcitx(context, treeUri, userCacheDb, USER_DB_PENDING_NAME)
+            }
+            clearDirUserDb(userLocalDir)
+            Notice.Toast("$message，已同步到 Fcitx5（切回输入框即可生效）")
+        } catch (error: Exception) {
+            Log.e("YivacyPlugin", "同步用户词典到 Fcitx5 失败", error)
+            Notice.Error(
+                "同步用户词典到 Fcitx5 失败",
+                "$message，但写入 Fcitx5 目录时出错，请重新授权 Fcitx5 数据目录后重试。\n\n${error.message}",
+            )
+        }
+    }
+
     fun authorizeAndSync(data: Intent): Notice {
         val treeUri = data.data ?: return Notice.Error("授权失败", "未返回所选目录的 URI")
         if (!FcitxSyncHelper.isFcitxTree(context, treeUri)) return Notice.WrongDirectory
@@ -204,14 +516,52 @@ internal class LibraryRepository(private val context: Context) {
             return Notice.Error("授权失败", "无法保存目录访问权限：${error.message}")
         }
         val pending = listOf(dictBin, octagramFile).filter(File::isFile)
-        if (pending.isEmpty()) return Notice.Toast("已授权 Fcitx5 数据目录")
         pending.forEach { FcitxSyncHelper.syncFileToFcitx(context, treeUri, it) }
+        var syncedUserDb = false
+        if (userLocalDb.isFile) {
+            syncLocalUserDbOnAuthorize(treeUri)
+            syncedUserDb = true
+        }
+        if (pending.isEmpty() && !syncedUserDb) return Notice.Toast("已授权 Fcitx5 数据目录")
         return Notice.Toast("已同步到 Fcitx5，切回输入框即可生效")
+    }
+
+    private fun syncLocalUserDbOnAuthorize(treeUri: Uri) {
+        val workDir = File(userCacheDir, ".auth-merge-${UUID.randomUUID()}")
+        workDir.mkdirs()
+        try {
+            val hasRemoteDb = FcitxSyncHelper.existsFileInFcitx(context, treeUri, USER_DB_NAME) &&
+                !FcitxSyncHelper.existsFileInFcitx(context, treeUri, USER_DB_PENDING_NAME)
+            if (hasRemoteDb) {
+                val exportJson = File(workDir, "local.json")
+                requireOkJson(
+                    YivacyDictCompiler.userDictExportJson(userLocalDb, exportJson),
+                    "导出本地用户数据失败",
+                )
+                val remoteDb = File(workDir, USER_DB_NAME)
+                pullUserDbIntoDir(treeUri, workDir, remoteDb)
+                requireOkJson(
+                    YivacyDictCompiler.userDictMergeJson(remoteDb, exportJson),
+                    "合并本地与 Fcitx5 用户词典失败",
+                )
+                FcitxSyncHelper.syncFileToFcitx(context, treeUri, remoteDb, USER_DB_PENDING_NAME)
+            } else {
+                FcitxSyncHelper.syncFileToFcitx(context, treeUri, userLocalDb, USER_DB_PENDING_NAME)
+            }
+            clearDirUserDb(userLocalDir)
+        } finally {
+            workDir.deleteRecursively()
+        }
     }
 
     fun export(target: Uri, fileName: String): Notice {
         val source = if (fileName == DICTIONARY_NAME) dictBin else octagramFile
         if (!source.isFile) return Notice.Error("无法导出", "尚未生成可导出的文件：$fileName")
+        writeFileToUri(source, target)
+        return Notice.Exported(fileName, target.path?.removePrefix("/document/") ?: target.toString())
+    }
+
+    private fun writeFileToUri(source: File, target: Uri) {
         source.inputStream().use { input ->
             val truncated = try {
                 resolver.openOutputStream(target, "wt")
@@ -224,7 +574,25 @@ internal class LibraryRepository(private val context: Context) {
                 ?: throw IOException("无法打开导出文件输出流")
             output.use { input.copyTo(it, IO_BUFFER_SIZE) }
         }
-        return Notice.Exported(fileName, target.path?.removePrefix("/document/") ?: target.toString())
+    }
+
+    private fun copyUriToFile(uri: Uri, destination: File) {
+        val input = resolver.openInputStream(uri) ?: throw IOException("无法读取所选文件")
+        input.use { source ->
+            destination.outputStream().use { sink -> source.copyTo(sink, IO_BUFFER_SIZE) }
+        }
+    }
+
+    private fun requireOkJson(raw: String, fallbackMessage: String): JSONObject {
+        val obj = try {
+            JSONObject(raw)
+        } catch (error: Exception) {
+            throw UserOperationException("$fallbackMessage：${error.message}")
+        }
+        if (!obj.optBoolean("ok")) {
+            throw UserOperationException(obj.optString("error", fallbackMessage))
+        }
+        return obj
     }
 
     private fun sync(localFile: File, message: String): Notice {
@@ -301,8 +669,7 @@ internal class LibraryRepository(private val context: Context) {
         parent.mkdirs()
         val temporary = File(parent, ".${destination.name}.tmp")
         try {
-            val input = resolver.openInputStream(uri) ?: throw IOException("无法读取所选文件")
-            input.use { source -> temporary.outputStream().use { source.copyTo(it, IO_BUFFER_SIZE) } }
+            copyUriToFile(uri, temporary)
             return consume(temporary)
         } finally {
             temporary.delete()
@@ -313,6 +680,8 @@ internal class LibraryRepository(private val context: Context) {
         // Both paths live in app-private storage. Rename atomically replaces the previous file.
         Os.rename(source.absolutePath, destination.absolutePath)
     }
+
+    private class UserOperationException(message: String) : Exception(message)
 
     private companion object {
         const val MAX_MANIFEST_BYTES = 2L * 1024 * 1024

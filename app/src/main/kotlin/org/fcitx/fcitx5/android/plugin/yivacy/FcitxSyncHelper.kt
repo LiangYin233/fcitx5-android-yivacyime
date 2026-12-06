@@ -73,8 +73,12 @@ internal object FcitxSyncHelper {
             .edit().putString(KEY_TREE_URI, uri.toString()).apply()
     }
 
-    fun syncFileToFcitx(context: Context, treeUri: Uri, localFile: File) {
-        val remoteName = localFile.name
+    fun syncFileToFcitx(
+        context: Context,
+        treeUri: Uri,
+        localFile: File,
+        remoteName: String = localFile.name,
+    ) {
         if (!localFile.isFile) throw IOException("本地文件不存在：${localFile.name}")
         val resolver = context.contentResolver
         val yivacyDir = resolveYivacyDataDir(resolver, treeUri, createIfMissing = true)
@@ -88,6 +92,37 @@ internal object FcitxSyncHelper {
             val output = resolver.openOutputStream(target, "wt")
                 ?: throw IOException("无法打开目标输出流：$remoteName")
             output.use { input.copyTo(it, IO_BUFFER_SIZE) }
+        }
+    }
+
+    fun existsFileInFcitx(context: Context, treeUri: Uri, remoteName: String): Boolean {
+        val resolver = context.contentResolver
+        val directory = resolveYivacyDataDir(resolver, treeUri, createIfMissing = false) ?: return false
+        return findChildDocument(resolver, treeUri, directory, remoteName) != null
+    }
+
+    fun copyFileFromFcitx(
+        context: Context,
+        treeUri: Uri,
+        remoteName: String,
+        destination: File,
+    ): Boolean {
+        val resolver = context.contentResolver
+        val directory = resolveYivacyDataDir(resolver, treeUri, createIfMissing = false) ?: return false
+        val target = findChildDocument(resolver, treeUri, directory, remoteName) ?: return false
+        val parent = checkNotNull(destination.parentFile)
+        parent.mkdirs()
+        val temp = File(parent, ".${destination.name}.pull.tmp")
+        try {
+            val input = resolver.openInputStream(target)
+                ?: throw IOException("无法读取 Fcitx5 中的文件：$remoteName")
+            input.use { src ->
+                temp.outputStream().use { dst -> src.copyTo(dst, IO_BUFFER_SIZE) }
+            }
+            android.system.Os.rename(temp.absolutePath, destination.absolutePath)
+            return true
+        } finally {
+            temp.delete()
         }
     }
 

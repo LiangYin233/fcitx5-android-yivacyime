@@ -56,6 +56,8 @@ struct FuzzyPinyinOptions {
     bool in_ing = false;
     bool n_l = false;
     bool f_h = false;
+
+    bool operator==(const FuzzyPinyinOptions &) const = default;
 };
 
 struct RuntimeParameters {
@@ -77,6 +79,8 @@ struct RuntimeParameters {
     bool emoji_enabled = true;
     bool symbol_enabled = true;
     uint32_t opencc_profile = YIVACY_OPENCC_UNCHANGED;
+
+    bool operator==(const RuntimeParameters &) const = default;
 };
 
 struct EngineOpenSpec {

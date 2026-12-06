@@ -21,21 +21,50 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+
+private val GUIDE_SOURCES = listOf(
+    GuideSource(
+        name = "雾凇拼音（rime-ice）",
+        hint = "默认全拼 · 解压选 cn_dicts/*.dict.yaml",
+        url = "https://github.com/iDvel/rime-ice",
+    ),
+    GuideSource(
+        name = "万象拼音（rime-wanxiang）",
+        hint = "选纯全拼版 · 解压选 dicts/*.dict.yaml",
+        url = "https://github.com/amzxyz/rime-wanxiang",
+    ),
+    GuideSource(
+        name = "万象语法模型（rime-wanxiang-data）",
+        hint = "下载适配的 .gram 搭配模型",
+        url = "https://github.com/amzxyz/rime-wanxiang-data",
+    ),
+)
+
+private data class GuideSource(val name: String, val hint: String, val url: String)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LibraryScreen(
     library: LibraryState?,
+    onRefresh: () -> Unit,
     onAuthorize: () -> Unit,
     onOpenFcitx: () -> Unit,
     onImportDictionary: () -> Unit,
@@ -46,15 +75,44 @@ internal fun LibraryScreen(
     onImportOctagram: () -> Unit,
     onExportOctagram: () -> Unit,
     onRemoveOctagram: () -> Unit,
+    onImportUserDictionary: () -> Unit,
+    onExportUserDictionary: () -> Unit,
+    onExportUserData: () -> Unit,
+    onImportUserData: () -> Unit,
+    onClearUserDictionary: () -> Unit,
+    onDeleteUserEntry: (UserDictionaryLayer, UserDictionaryEntry) -> Unit,
+    onChangeUserPage: (UserDictionaryLayer, Int) -> Unit,
+    onOpenUrl: (String) -> Unit,
 ) {
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    val tabs = listOf("词库与模型", "用户词典", "状态与引导")
+
     Scaffold(
         topBar = {
-            TopAppBar(title = {
-                Column {
-                    Text("字在输入法", style = MaterialTheme.typography.titleLarge)
-                    SupportingText("词库与模型管理")
+            Column {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text("字在输入法", style = MaterialTheme.typography.titleLarge)
+                            SupportingText("词库、用户词典与模型管理")
+                        }
+                    },
+                    actions = {
+                        TextButton(onClick = onRefresh) {
+                            Text("刷新")
+                        }
+                    },
+                )
+                PrimaryTabRow(selectedTabIndex = selectedTab) {
+                    tabs.forEachIndexed { index, label ->
+                        Tab(
+                            selected = selectedTab == index,
+                            onClick = { selectedTab = index },
+                            text = { Text(label) },
+                        )
+                    }
                 }
-            })
+            }
         },
     ) { insets ->
         Box(
@@ -63,15 +121,43 @@ internal fun LibraryScreen(
         ) {
             Column(
                 modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth()
-                    .verticalScroll(rememberScrollState()).padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 24.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                SyncCard(library, onAuthorize, onOpenFcitx)
-                DictionaryCard(
-                    library, onImportDictionary, onRebuild, onExportDictionary,
-                    onClearDictionaries, onRemoveDictionary,
-                )
-                OctagramCard(library?.octagram, onImportOctagram, onExportOctagram, onRemoveOctagram)
+                when (selectedTab) {
+                    0 -> {
+                        SyncCard(library, onAuthorize, onOpenFcitx)
+                        DictionaryCard(
+                            library, onImportDictionary, onRebuild, onExportDictionary,
+                            onClearDictionaries, onRemoveDictionary,
+                        )
+                        OctagramCard(library?.octagram, onImportOctagram, onExportOctagram, onRemoveOctagram)
+                    }
+                    1 -> {
+                        UserDictionaryTab(
+                            library = library,
+                            onAuthorize = onAuthorize,
+                            onImportUserDictionary = onImportUserDictionary,
+                            onExportUserDictionary = onExportUserDictionary,
+                            onExportUserData = onExportUserData,
+                            onImportUserData = onImportUserData,
+                            onClearUserDictionary = onClearUserDictionary,
+                            onDeleteUserEntry = onDeleteUserEntry,
+                            onChangeUserPage = onChangeUserPage,
+                        )
+                    }
+                    else -> {
+                        StatusAndGuideTab(
+                            library = library,
+                            onAuthorize = onAuthorize,
+                            onOpenFcitx = onOpenFcitx,
+                            onRefresh = onRefresh,
+                            onOpenUrl = onOpenUrl,
+                            onGoToUserDict = { selectedTab = 1 },
+                        )
+                    }
+                }
             }
         }
     }
@@ -142,7 +228,7 @@ private fun DictionaryCard(
             library != null -> SupportingText("暂无已导入词库。")
         }
         if (dictionaries.any { it.rows == 0L }) ZeroRowsWarning()
-        SupportingText("简繁转换、表情联想和符号联想可在 Fcitx5 键盘工具栏「⋯」中快捷调节。")
+        SupportingText("简繁转换、模糊音、候选标签、每页候选数等输入设置可在 Fcitx5「字在输入法」设置或键盘工具栏「⋯」中调节。")
     }
 }
 
@@ -178,7 +264,7 @@ private fun ZeroRowsWarning() {
 @Composable
 private fun OctagramCard(model: OctagramModel?, onImport: () -> Unit, onExport: () -> Unit, onRemove: () -> Unit) {
     SectionCard("Octagram 搭配模型") {
-        SupportingText("导入 Rime::Grammar/1.0 格式的 .gram 模型后，可在 Fcitx5「字在输入法」设置中开启搭配上下文。")
+        SupportingText("导入 Rime::Grammar/1.0 格式的 .gram 模型后，可在 Fcitx5「字在输入法」设置中开关 Octagram 模型与搭配上下文。")
         Text(
             if (model == null) "当前模型：未导入" else "当前模型：${model.name}（${formatFileSize(model.bytes)}）",
             style = MaterialTheme.typography.titleSmall,
@@ -188,6 +274,227 @@ private fun OctagramCard(model: OctagramModel?, onImport: () -> Unit, onExport: 
             OutlinedButton(onClick = onExport, enabled = model != null) { Text("导出") }
             DangerButton("移除模型", onRemove, enabled = model != null)
         }
+    }
+}
+
+@Composable
+private fun UserDictionaryTab(
+    library: LibraryState?,
+    onAuthorize: () -> Unit,
+    onImportUserDictionary: () -> Unit,
+    onExportUserDictionary: () -> Unit,
+    onExportUserData: () -> Unit,
+    onImportUserData: () -> Unit,
+    onClearUserDictionary: () -> Unit,
+    onDeleteUserEntry: (UserDictionaryLayer, UserDictionaryEntry) -> Unit,
+    onChangeUserPage: (UserDictionaryLayer, Int) -> Unit,
+) {
+    val userState = library?.userDictionary
+    if (library?.authorized == false) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("尚未授权 Fcitx5 数据目录", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "当前无法直接读取 Fcitx5 中打字积累的用户词典与调频数据。授权后可在此同步查看与管理。",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Button(onClick = onAuthorize) { Text("授权 Fcitx5 数据目录") }
+            }
+        }
+    }
+
+    SectionCard("用户词典") {
+        SupportingText(
+            "支持导入 Rime .dict.yaml 词典为永久词条（已在主词库中的词条将计入智能调频），或导出词典与全量学习数据备份。",
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(onClick = onImportUserDictionary, enabled = library != null) { Text("导入词典") }
+            OutlinedButton(onClick = onExportUserDictionary, enabled = library != null) { Text("导出词典") }
+            OutlinedButton(onClick = onExportUserData, enabled = library != null) { Text("备份用户数据") }
+            OutlinedButton(onClick = onImportUserData, enabled = library != null) { Text("恢复备份") }
+            DangerButton(
+                "清空所有",
+                onClearUserDictionary,
+                enabled = userState != null && (userState.permanentCount > 0 || userState.frequencyCount > 0),
+            )
+        }
+    }
+
+    if (userState != null) {
+        UserDictionaryLayerCard(
+            page = userState.permanentPage,
+            onDeleteEntry = { entry -> onDeleteUserEntry(UserDictionaryLayer.Permanent, entry) },
+            onChangePage = { page -> onChangeUserPage(UserDictionaryLayer.Permanent, page) },
+        )
+        UserDictionaryLayerCard(
+            page = userState.frequencyPage,
+            onDeleteEntry = { entry -> onDeleteUserEntry(UserDictionaryLayer.Frequency, entry) },
+            onChangePage = { page -> onChangeUserPage(UserDictionaryLayer.Frequency, page) },
+        )
+    } else {
+        SectionCard("用户词条") {
+            SupportingText("正在读取用户词典…")
+        }
+    }
+
+    SectionCard("数据仅保存在本机") {
+        SupportingText("词条存储在本机引擎数据库中；未提交的预编辑文本不会进入用户词典或日志。修改同步后切回输入框即可生效。")
+    }
+}
+
+@Composable
+private fun UserDictionaryLayerCard(
+    page: UserDictionaryPageData,
+    onDeleteEntry: (UserDictionaryEntry) -> Unit,
+    onChangePage: (Int) -> Unit,
+) {
+    val pageCount = if (page.totalCount <= 0) 0 else ((page.totalCount - 1) / USER_DICT_PAGE_SIZE + 1).toInt()
+    SectionCard(page.layer.title) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SupportingText("${page.layer.frequencyHeader}与编码来自本机学习库")
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+            ) {
+                Text(
+                    "${formatRows(page.totalCount)} 条",
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        }
+        HorizontalDivider()
+        if (page.entries.isEmpty()) {
+            SupportingText(page.layer.emptyText)
+        } else {
+            page.entries.forEachIndexed { idx, entry ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(entry.text, style = MaterialTheme.typography.titleSmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                entry.code,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                "${page.layer.frequencyHeader}：${entry.frequency?.let(::formatRows) ?: "—"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    DangerButton("删除", { onDeleteEntry(entry) })
+                }
+                if (idx < page.entries.lastIndex) {
+                    HorizontalDivider()
+                }
+            }
+        }
+        HorizontalDivider()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SupportingText("第 ${if (pageCount > 0) page.pageIndex + 1 else 0} / $pageCount 页")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { onChangePage(page.pageIndex - 1) },
+                    enabled = page.pageIndex > 0,
+                ) { Text("上一页") }
+                OutlinedButton(
+                    onClick = { onChangePage(page.pageIndex + 1) },
+                    enabled = page.pageIndex + 1 < pageCount,
+                ) { Text("下一页") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusAndGuideTab(
+    library: LibraryState?,
+    onAuthorize: () -> Unit,
+    onOpenFcitx: () -> Unit,
+    onRefresh: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onGoToUserDict: () -> Unit,
+) {
+    SectionCard("引擎与词库状态") {
+        StatusLine("插件版本", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+        StatusLine("引擎版本", library?.engineVersion ?: "—")
+        StatusLine("主词库", dictionarySummary(library))
+        StatusLine(
+            "用户词典",
+            library?.userDictionary?.let {
+                "永久记忆 ${formatRows(it.permanentCount)} 条 · 智能调频 ${formatRows(it.frequencyCount)} 条"
+            } ?: "—",
+        )
+        StatusLine(
+            "Fcitx5 同步",
+            when (library?.authorized) {
+                true -> "已授权"
+                false -> "未授权"
+                null -> "读取中"
+            },
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onRefresh) { Text("刷新状态") }
+            OutlinedButton(onClick = onAuthorize) { Text("目录授权") }
+            OutlinedButton(onClick = onOpenFcitx) { Text("打开 Fcitx5") }
+        }
+    }
+
+    SectionCard("隐私边界 · 完全离线") {
+        SupportingText("所有输入解码与词频学习均在本机完成，绝不上传任何键入内容。")
+        Text("• 零联网通信：不包含联网或遥测模块，仅通过本地进程与标准 Android 文件接口运行。", style = MaterialTheme.typography.bodyMedium)
+        Text("• 学习与数据完全可控：仅记录本地词频与自造词，可随时在 Fcitx5 设置关闭学习，或导出、清空用户词典。", style = MaterialTheme.typography.bodyMedium)
+        TextButton(onClick = onGoToUserDict) { Text("查看 / 管理用户词典 →") }
+    }
+
+    SectionCard("词库与模型获取引导") {
+        SupportingText("仅支持纯全拼 .dict.yaml 词库与 Rime::Grammar/1.0 格式的 .gram 语法模型，请勿选择只含 import_tables 的索引总表或带分号辅助码的词库。")
+        GUIDE_SOURCES.forEach { source ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(source.name, style = MaterialTheme.typography.titleSmall)
+                    SupportingText(source.hint)
+                }
+                TextButton(onClick = { onOpenUrl(source.url) }) { Text("前往下载") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusLine(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(start = 16.dp),
+        )
     }
 }
 
