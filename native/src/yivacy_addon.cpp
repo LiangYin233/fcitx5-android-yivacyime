@@ -36,6 +36,24 @@ uint64_t nextSessionToken() {
     return ++counter;
 }
 
+SnapshotPtr captureSessionSnapshot(YivacySession *session,
+                                   const YivacySnapshotView **viewOut) {
+    *viewOut = nullptr;
+    if (!session) {
+        return nullptr;
+    }
+    YivacySnapshot *raw = nullptr;
+    if (yivacy_session_snapshot(session, &raw) != YIVACY_OK || !raw) {
+        return nullptr;
+    }
+    SnapshotPtr snap(raw);
+    *viewOut = yivacy_snapshot_view(snap.get());
+    if (!*viewOut) {
+        return nullptr;
+    }
+    return snap;
+}
+
 bool startsWithModePrefix(const char *preedit) {
     if (!preedit) {
         return false;
@@ -710,6 +728,9 @@ void YivacyAddon::updateIcActions(fcitx::InputContext *ic) const {
     if (symbolAction_) {
         symbolAction_->update(ic);
     }
+    if (instance_ && instance_->inputMethodEngine(ic) == this) {
+        ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+    }
 }
 
 void YivacyAddon::updateActionStates() {
@@ -1020,6 +1041,15 @@ void YivacyAddon::applyEditAndSchedule(fcitx::InputContext *ic,
     }
 }
 
+void YivacyAddon::moveCompositionCursor(fcitx::InputContext *ic,
+                                        YivacyState *state,
+                                        YivacySession *session,
+                                        int32_t delta) {
+    YivacySnapshot *raw = nullptr;
+    const uint32_t rc = yivacy_session_edit_move_cursor(session, delta, &raw);
+    applyEditAndSchedule(ic, state, raw, rc);
+}
+
 void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
                            fcitx::KeyEvent &keyEvent) {
     if (keyEvent.isRelease()) {
@@ -1040,13 +1070,9 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
         return;
     }
 
-    YivacySnapshot *curRaw = nullptr;
-    if (yivacy_session_snapshot(session, &curRaw) != YIVACY_OK || !curRaw) {
-        return;
-    }
-    SnapshotPtr curSnap(curRaw);
-    const YivacySnapshotView *curView = yivacy_snapshot_view(curSnap.get());
-    if (!curView) {
+    const YivacySnapshotView *curView = nullptr;
+    SnapshotPtr curSnap = captureSessionSnapshot(session, &curView);
+    if (!curSnap) {
         return;
     }
 
@@ -1075,10 +1101,7 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
             return;
         }
         if (key.check(FcitxKey_Left) || key.check(FcitxKey_Right)) {
-            YivacySnapshot *raw = nullptr;
-            const int32_t delta = key.check(FcitxKey_Left) ? -1 : 1;
-            const uint32_t rc = yivacy_session_edit_move_cursor(session, delta, &raw);
-            applyEditAndSchedule(ic, state, raw, rc);
+            moveCompositionCursor(ic, state, session, key.check(FcitxKey_Left) ? -1 : 1);
             keyEvent.filterAndAccept();
             return;
         }
@@ -1126,6 +1149,53 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
         applyEditAndSchedule(ic, state, raw, rc);
         keyEvent.filterAndAccept();
     }
+}
+
+std::string YivacyAddon::subMode(const fcitx::InputMethodEntry & /*entry*/,
+                                 fcitx::InputContext & /*ic*/) {
+    return openccProfileMeta(*config_.openccProfile).shortLabel;
+}
+
+std::string YivacyAddon::subModeIconImpl(const fcitx::InputMethodEntry &entry,
+                                         fcitx::InputContext & /*ic*/) {
+    if (*config_.openccProfile != OpenCCProfileOption::Unchanged) {
+        return "fcitx-chttrans-active";
+    }
+    return entry.icon().empty() ? "fcitx-pinyin" : entry.icon();
+}
+
+std::string YivacyAddon::subModeLabelImpl(const fcitx::InputMethodEntry & /*entry*/,
+                                          fcitx::InputContext & /*ic*/) {
+    return openccProfileMeta(*config_.openccProfile).shortLabel;
+}
+
+void YivacyAddon::invokeActionImpl(const fcitx::InputMethodEntry &entry,
+                                   fcitx::InvokeActionEvent &event) {
+    auto *ic = event.inputContext();
+    auto *state = ic ? ic->propertyFor(&factory_) : nullptr;
+    if (!ic || !state || !state->isComposing()) {
+        return;
+    }
+    const int cursor = event.cursor();
+    if (event.action() != fcitx::InvokeActionEvent::Action::LeftClick || cursor < 0) {
+        fcitx::InputMethodEngineV3::invokeActionImpl(entry, event);
+        return;
+    }
+
+    YivacySession *session = state->ensureSession();
+    const YivacySnapshotView *curView = nullptr;
+    SnapshotPtr curSnap = captureSessionSnapshot(session, &curView);
+    if (!curSnap || curView->status == YIVACY_SNAPSHOT_STATUS_IDLE || !curView->preedit ||
+        curView->preedit[0] == '\0') {
+        return;
+    }
+
+    const int32_t delta =
+        computePreeditCursorDelta(curView->preedit, curView->cursor_utf8_bytes, cursor);
+    if (delta != 0) {
+        moveCompositionCursor(ic, state, session, delta);
+    }
+    event.filter();
 }
 
 } // namespace yivacy

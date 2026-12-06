@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include "yivacy_ffi.h"
@@ -109,6 +110,13 @@ struct EngineOpenResult {
 
 /// Verifies that the linked static library matches YIVACY_FFI_ABI_VERSION.
 bool verifyFfiAbi(std::string *engineVersionOut = nullptr);
+
+/// Computes the signed Unicode-scalar cursor delta to move from `cursorUtf8Bytes`
+/// to `targetCharIndex` within a UTF-8 `preedit` string (clamping negative or
+/// out-of-range targets to `[0, codepoint_count]`).
+int32_t computePreeditCursorDelta(std::string_view preedit,
+                                  size_t cursorUtf8Bytes,
+                                  int targetCharIndex) noexcept;
 
 /// Thread-safe system clock callback compatible with YivacyClockFn.
 extern "C" bool yivacySystemClock(void *user_data, YivacyLocalDateTime *out_time);

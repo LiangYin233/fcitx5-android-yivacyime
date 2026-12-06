@@ -84,7 +84,7 @@ private:
     bool composing_ = false;
 };
 
-class YivacyAddon final : public fcitx::InputMethodEngineV2 {
+class YivacyAddon final : public fcitx::InputMethodEngineV3 {
 public:
     explicit YivacyAddon(fcitx::Instance *instance);
     ~YivacyAddon() override;
@@ -97,6 +97,14 @@ public:
                fcitx::InputContextEvent &event) override;
     void keyEvent(const fcitx::InputMethodEntry &entry,
                   fcitx::KeyEvent &keyEvent) override;
+    std::string subMode(const fcitx::InputMethodEntry &entry,
+                        fcitx::InputContext &ic) override;
+    std::string subModeIconImpl(const fcitx::InputMethodEntry &entry,
+                                fcitx::InputContext &ic) override;
+    std::string subModeLabelImpl(const fcitx::InputMethodEntry &entry,
+                                 fcitx::InputContext &ic) override;
+    void invokeActionImpl(const fcitx::InputMethodEntry &entry,
+                          fcitx::InvokeActionEvent &event) override;
 
     const fcitx::Configuration *getConfig() const override { return &config_; }
     const YivacyConfig &config() const noexcept { return config_; }
@@ -140,6 +148,10 @@ private:
                               YivacyState *state,
                               YivacySnapshot *rawSnapshot,
                               uint32_t statusCode);
+    void moveCompositionCursor(fcitx::InputContext *ic,
+                               YivacyState *state,
+                               YivacySession *session,
+                               int32_t delta);
     void onWorkerResult(uint64_t sessionToken,
                         uint64_t engineGeneration,
                         uint64_t querySeq,

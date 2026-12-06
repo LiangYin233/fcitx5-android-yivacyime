@@ -568,6 +568,111 @@ int testConfigParameterCombinations(const std::string &dictPath) {
     return 0;
 }
 
+int testPreeditCursorDeltaAndMoveCursor(const std::string &dictPath) {
+    // 1. Pure UTF-8 preedit cursor delta calculations.
+    REQUIRE(yivacy::computePreeditCursorDelta("", 0, 3) == 0);
+    REQUIRE(yivacy::computePreeditCursorDelta("nihao", 5, 2) == -3);
+    REQUIRE(yivacy::computePreeditCursorDelta("nihao", 5, 5) == 0);
+    REQUIRE(yivacy::computePreeditCursorDelta("nihao", 5, 20) == 0);
+    REQUIRE(yivacy::computePreeditCursorDelta("nihao", 5, -2) == -5);
+
+    const std::string mixed = "你好shijie";
+    const size_t lockedBytes = std::string("你好").size();
+    REQUIRE(yivacy::computePreeditCursorDelta(mixed, mixed.size(), 5) == -3);
+    REQUIRE(yivacy::computePreeditCursorDelta(mixed, mixed.size(), 0) == -8);
+    REQUIRE(yivacy::computePreeditCursorDelta(mixed, lockedBytes, 5) == 3);
+    REQUIRE(yivacy::computePreeditCursorDelta(mixed, lockedBytes, 1) == -1);
+    REQUIRE(yivacy::computePreeditCursorDelta(mixed, lockedBytes, 100) == 6);
+    REQUIRE(yivacy::computePreeditCursorDelta(mixed, 999, 2) == -6);
+
+    const std::string emojiPreedit = "\xF0\x9F\x98\x80" "a";
+    REQUIRE(yivacy::computePreeditCursorDelta(emojiPreedit, 4, 0) == -1);
+    REQUIRE(yivacy::computePreeditCursorDelta(emojiPreedit, 4, 2) == 1);
+
+    // 2. End-to-end session cursor movement with partial selection & extension mode.
+    yivacy::EngineOpenSpec spec;
+    spec.dictionary_path = dictPath;
+    spec.params.reranker_enabled = false;
+    auto opened = yivacy::openYivacyEngine(spec);
+    REQUIRE(opened.engine != nullptr);
+
+    YivacySession *rawSess = nullptr;
+    REQUIRE(yivacy_session_new(opened.engine.get(), &rawSess) == YIVACY_OK);
+    yivacy::SessionPtr session(rawSess);
+
+    REQUIRE(yivacy_session_edit_insert_text(session.get(), "nihaoshijie", nullptr) == YIVACY_OK);
+    {
+        YivacySnapshot *snapRaw = nullptr;
+        REQUIRE(yivacy_session_snapshot(session.get(), &snapRaw) == YIVACY_OK);
+        yivacy::SnapshotPtr snap(snapRaw);
+        const auto *view = yivacy_snapshot_view(snap.get());
+        REQUIRE(view != nullptr);
+        const int32_t delta =
+            yivacy::computePreeditCursorDelta(view->preedit, view->cursor_utf8_bytes, 5);
+        REQUIRE(delta == -6);
+
+        YivacySnapshot *movedRaw = nullptr;
+        REQUIRE(yivacy_session_edit_move_cursor(session.get(), delta, &movedRaw) == YIVACY_OK);
+        yivacy::SnapshotPtr moved(movedRaw);
+        REQUIRE(yivacy_snapshot_view(moved.get())->cursor_utf8_bytes == 5);
+    }
+
+    // Move back to end and select partial "你好" -> "你好shijie".
+    REQUIRE(yivacy_session_edit_move_cursor(session.get(), 6, nullptr) == YIVACY_OK);
+    auto candSnap = refreshSync(session.get());
+    bool foundNiHao = false;
+    const uint32_t niHaoId = findCandidateIdByText(candSnap.get(), "你好", &foundNiHao);
+    REQUIRE(foundNiHao);
+
+    YivacySnapshot *selRaw = nullptr;
+    REQUIRE(yivacy_session_select_candidate_deferred(session.get(), niHaoId, &selRaw) == YIVACY_OK);
+    yivacy::SnapshotPtr selSnap(selRaw);
+    const auto *selView = yivacy_snapshot_view(selSnap.get());
+    REQUIRE(std::string(selView->preedit) == mixed);
+    REQUIRE(selView->cursor_utf8_bytes == mixed.size());
+
+    // Click inside editable pinyin suffix at char 5 ("你好shi|jie").
+    {
+        const int32_t delta =
+            yivacy::computePreeditCursorDelta(selView->preedit, selView->cursor_utf8_bytes, 5);
+        REQUIRE(delta == -3);
+        YivacySnapshot *movedRaw = nullptr;
+        REQUIRE(yivacy_session_edit_move_cursor(session.get(), delta, &movedRaw) == YIVACY_OK);
+        yivacy::SnapshotPtr moved(movedRaw);
+        const auto *movedView = yivacy_snapshot_view(moved.get());
+        REQUIRE(movedView->cursor_utf8_bytes == lockedBytes + 3);
+
+        // Clicking inside locked prefix clamps cleanly to editable boundary ("你好|shijie").
+        const int32_t clampDelta = yivacy::computePreeditCursorDelta(
+            movedView->preedit, movedView->cursor_utf8_bytes, 1);
+        REQUIRE(clampDelta == -4);
+        YivacySnapshot *clampedRaw = nullptr;
+        REQUIRE(yivacy_session_edit_move_cursor(session.get(), clampDelta, &clampedRaw) ==
+                YIVACY_OK);
+        yivacy::SnapshotPtr clamped(clampedRaw);
+        REQUIRE(yivacy_snapshot_view(clamped.get())->cursor_utf8_bytes == lockedBytes);
+    }
+
+    // Extension mode ("num\\yibai"): clicking inside "num\\" clamps to after backslash.
+    REQUIRE(yivacy_session_reset(session.get(), nullptr) == YIVACY_OK);
+    REQUIRE(yivacy_session_edit_insert_text(session.get(), "num\\yibai", nullptr) == YIVACY_OK);
+    {
+        YivacySnapshot *extRaw = nullptr;
+        REQUIRE(yivacy_session_snapshot(session.get(), &extRaw) == YIVACY_OK);
+        yivacy::SnapshotPtr extSnap(extRaw);
+        const auto *extView = yivacy_snapshot_view(extSnap.get());
+        const int32_t delta =
+            yivacy::computePreeditCursorDelta(extView->preedit, extView->cursor_utf8_bytes, 2);
+        REQUIRE(delta == -7);
+        YivacySnapshot *movedRaw = nullptr;
+        REQUIRE(yivacy_session_edit_move_cursor(session.get(), delta, &movedRaw) == YIVACY_OK);
+        yivacy::SnapshotPtr moved(movedRaw);
+        REQUIRE(yivacy_snapshot_view(moved.get())->cursor_utf8_bytes == 4);
+    }
+
+    return 0;
+}
+
 } // namespace
 
 int main() {
@@ -605,6 +710,9 @@ int main() {
 
     if (testConfigParameterCombinations(dictPath) != 0) return 1;
     std::cout << "[PASS] testConfigParameterCombinations\n";
+
+    if (testPreeditCursorDeltaAndMoveCursor(dictPath) != 0) return 1;
+    std::cout << "[PASS] testPreeditCursorDeltaAndMoveCursor\n";
 
     std::cout << "ALL yivacy_core_tests PASSED\n";
     return 0;

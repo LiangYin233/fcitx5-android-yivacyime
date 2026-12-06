@@ -6,6 +6,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <string_view>
 #include <utility>
@@ -297,6 +298,33 @@ bool verifyFfiAbi(std::string *engineVersionOut) {
         *engineVersionOut = ver ? ver : "";
     }
     return true;
+}
+
+int32_t computePreeditCursorDelta(std::string_view preedit,
+                                  size_t cursorUtf8Bytes,
+                                  int targetCharIndex) noexcept {
+    if (preedit.empty()) {
+        return 0;
+    }
+    const size_t clampedBytes = std::min(cursorUtf8Bytes, preedit.size());
+    size_t totalChars = 0;
+    size_t currentChars = 0;
+    for (size_t i = 0; i < preedit.size(); ++i) {
+        if ((static_cast<unsigned char>(preedit[i]) & 0xC0u) != 0x80u) {
+            if (i < clampedBytes) {
+                ++currentChars;
+            }
+            ++totalChars;
+        }
+    }
+    const size_t clampedTarget =
+        targetCharIndex <= 0
+            ? 0
+            : std::min(static_cast<size_t>(targetCharIndex), totalChars);
+    const int64_t delta =
+        static_cast<int64_t>(clampedTarget) - static_cast<int64_t>(currentChars);
+    return static_cast<int32_t>(std::clamp<int64_t>(
+        delta, std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max()));
 }
 
 extern "C" bool yivacySystemClock(void * /*user_data*/, YivacyLocalDateTime *out_time) {
