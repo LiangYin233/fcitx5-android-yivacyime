@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="description">Fcitx5 的字在拼音输入法，支持模糊音、词频学习和简繁转换。可在插件应用中导入 Rime .dict.yaml 源词典或预编译的字在词库。</string>
+</resources>

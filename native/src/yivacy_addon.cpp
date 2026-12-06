@@ -800,8 +800,8 @@ void YivacyAddon::applyEditAndSchedule(fcitx::InputContext *ic,
     }
     const auto *view = yivacy_snapshot_view(snap.get());
     const bool stillActive = view && view->status != YIVACY_SNAPSHOT_STATUS_IDLE;
-    state->renderSnapshot(snap.get(), !stillActive);
-    if (stillActive) {
+    state->renderSnapshot(snap.get(), !stillActive || view->candidates_changed);
+    if (stillActive && !view->candidates_current) {
         scheduleCandidateQuery(ic, state);
     }
 }
@@ -848,21 +848,23 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
         }
         if (key.check(FcitxKey_BackSpace)) {
             YivacySnapshot *raw = nullptr;
-            applyEditAndSchedule(ic, state, raw, yivacy_session_edit_backspace(session, &raw));
+            const uint32_t rc = yivacy_session_edit_backspace(session, &raw);
+            applyEditAndSchedule(ic, state, raw, rc);
             keyEvent.filterAndAccept();
             return;
         }
         if (key.check(FcitxKey_Delete)) {
             YivacySnapshot *raw = nullptr;
-            applyEditAndSchedule(ic, state, raw, yivacy_session_edit_delete(session, &raw));
+            const uint32_t rc = yivacy_session_edit_delete(session, &raw);
+            applyEditAndSchedule(ic, state, raw, rc);
             keyEvent.filterAndAccept();
             return;
         }
         if (key.check(FcitxKey_Left) || key.check(FcitxKey_Right)) {
             YivacySnapshot *raw = nullptr;
             const int32_t delta = key.check(FcitxKey_Left) ? -1 : 1;
-            applyEditAndSchedule(ic, state, raw,
-                                 yivacy_session_edit_move_cursor(session, delta, &raw));
+            const uint32_t rc = yivacy_session_edit_move_cursor(session, delta, &raw);
+            applyEditAndSchedule(ic, state, raw, rc);
             keyEvent.filterAndAccept();
             return;
         }
