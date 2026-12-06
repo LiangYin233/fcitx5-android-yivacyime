@@ -13,6 +13,26 @@ import zipfile
 from pathlib import Path
 
 
+def _assert_16kb_page_align(readelf: Path, so_file: Path, label: str) -> None:
+    phdrs = subprocess.check_output([str(readelf), "-l", str(so_file)], text=True)
+    load_aligns: list[int] = []
+    for line in phdrs.splitlines():
+        parts = line.split()
+        if parts and parts[0] == "LOAD":
+            align_val = int(parts[-1], 16)
+            load_aligns.append(align_val)
+            if align_val < 0x4000:
+                raise AssertionError(
+                    f"{label} has LOAD segment alignment 0x{align_val:x} (< 0x4000 / 16KB)"
+                )
+    if not load_aligns:
+        raise AssertionError(f"{label} has no LOAD program headers")
+    print(
+        f"Verified 16KB LOAD alignment for {label}: "
+        + ", ".join(f"0x{a:x}" for a in load_aligns)
+    )
+
+
 def verify_apk(
     apk_path: Path,
     abi: str,
@@ -117,6 +137,8 @@ def verify_apk(
                         for req_lib in ("libFcitx5Core.so", "libFcitx5Config.so", "libFcitx5Utils.so", "libc++_shared.so"):
                             if req_lib not in out:
                                 raise AssertionError(f"{expected_so} missing DT_NEEDED {req_lib}")
+                        if abi in ("arm64-v8a", "x86_64"):
+                            _assert_16kb_page_align(readelf, so_file, expected_so)
                     if nm.exists():
                         syms = subprocess.check_output(
                             [str(nm), "-D", "--defined-only", str(so_file)], text=True
@@ -141,6 +163,8 @@ def verify_apk(
                             raise AssertionError(
                                 f"{expected_dict_jni} must not depend on libc++_shared.so or libFcitx5"
                             )
+                        if abi in ("arm64-v8a", "x86_64"):
+                            _assert_16kb_page_align(readelf, dict_jni_file, expected_dict_jni)
                     if nm.exists():
                         dict_syms = subprocess.check_output(
                             [str(nm), "-D", "--defined-only", str(dict_jni_file)], text=True

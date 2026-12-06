@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.YivacyPlugin" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowBackground">@color/yivacy_bg</item>
+    </style>
+
+    <color name="yivacy_bg">#F8FAFC</color>
+</resources>

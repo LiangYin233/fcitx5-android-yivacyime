@@ -59,6 +59,20 @@ fn write_atomic_bytes(dest: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+fn run_with_large_stack<F, T>(name: &str, f: F) -> Result<T, String>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    let builder = std::thread::Builder::new()
+        .name(name.to_owned())
+        .stack_size(8 * 1024 * 1024);
+    let handle = builder
+        .spawn(f)
+        .map_err(|e| format!("创建编译线程失败: {e}"))?;
+    handle.join().map_err(|_| "词库处理线程发生内部异常".to_owned())
+}
+
 fn compile_directory_impl(
     src_dir: &str,
     out_bin_path: &str,
@@ -91,14 +105,6 @@ fn compile_directory_impl(
         return (4, error_json(&msg));
     }
 
-    let manifest_bytes = match serde_json::to_vec_pretty(&report.manifest) {
-        Ok(bytes) => bytes,
-        Err(err) => return (5, error_json(&format!("序列化词库清单失败: {err}"))),
-    };
-    if let Err(msg) = write_atomic_bytes(Path::new(out_manifest_path), &manifest_bytes) {
-        return (6, error_json(&msg));
-    }
-
     let files_json: Vec<_> = report
         .manifest
         .files
@@ -112,6 +118,20 @@ fn compile_directory_impl(
             })
         })
         .collect();
+
+    let summary_manifest = json!({
+        "source_digest": &report.manifest.source_digest,
+        "total_rows": report.manifest.total_rows,
+        "warning_count": report.manifest.warnings.len(),
+        "files": files_json,
+    });
+    let manifest_bytes = match serde_json::to_vec_pretty(&summary_manifest) {
+        Ok(bytes) => bytes,
+        Err(err) => return (5, error_json(&format!("序列化词库清单失败: {err}"))),
+    };
+    if let Err(msg) = write_atomic_bytes(Path::new(out_manifest_path), &manifest_bytes) {
+        return (6, error_json(&msg));
+    }
 
     let payload = json!({
         "ok": true,
@@ -136,11 +156,19 @@ pub unsafe extern "C" fn yivacy_compile_dictionary_dir(
                 *out_json = std::ptr::null_mut();
             }
         }
-        let outcome = (|| -> Result<(i32, String), &'static str> {
-            let src = unsafe { read_required_str(src_dir) }?;
-            let bin = unsafe { read_required_str(out_bin_path) }?;
-            let manifest = unsafe { read_required_str(out_manifest_path) }?;
-            Ok(compile_directory_impl(src, bin, manifest))
+        let outcome = (|| -> Result<(i32, String), String> {
+            let src = unsafe { read_required_str(src_dir) }
+                .map_err(str::to_owned)?
+                .to_owned();
+            let bin = unsafe { read_required_str(out_bin_path) }
+                .map_err(str::to_owned)?
+                .to_owned();
+            let manifest = unsafe { read_required_str(out_manifest_path) }
+                .map_err(str::to_owned)?
+                .to_owned();
+            run_with_large_stack("yivacy-dict-build", move || {
+                compile_directory_impl(&src, &bin, &manifest)
+            })
         })();
         match outcome {
             Ok((code, json_str)) => {
@@ -148,7 +176,7 @@ pub unsafe extern "C" fn yivacy_compile_dictionary_dir(
                 code
             }
             Err(msg) => {
-                unsafe { write_out_json(out_json, &error_json(msg)) };
+                unsafe { write_out_json(out_json, &error_json(&msg)) };
                 1
             }
         }
@@ -172,19 +200,22 @@ pub unsafe extern "C" fn yivacy_validate_dictionary_bin(
             }
         }
         let path = match unsafe { read_required_str(bin_path) } {
-            Ok(v) => v,
+            Ok(v) => v.to_owned(),
             Err(_) => return 1,
         };
-        match load_image_file(Path::new(path)) {
-            Ok(dict) => {
+        match run_with_large_stack("yivacy-dict-val", move || {
+            load_image_file(Path::new(&path)).map(|dict| dict.candidate_count() as u64)
+        }) {
+            Ok(Ok(rows)) => {
                 if !out_rows.is_null() {
                     unsafe {
-                        *out_rows = dict.candidate_count() as u64;
+                        *out_rows = rows;
                     }
                 }
                 0
             }
-            Err(_) => 2,
+            Ok(Err(_)) => 2,
+            Err(_) => 3,
         }
     }));
     result.unwrap_or(99)
@@ -266,6 +297,61 @@ mod tests {
         let vcode = unsafe { yivacy_validate_dictionary_bin(c_bin.as_ptr(), &mut rows) };
         assert_ne!(vcode, 0);
         assert_eq!(rows, 0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ffi_writes_compact_manifest_and_handles_four_byte_utf8() {
+        let root = unique_temp_dir("ffi-utf8");
+        let src_dir = root.join("dicts");
+        let out_dir = root.join("build");
+        fs::create_dir_all(&src_dir).unwrap();
+
+        // Duplicate entries trigger warnings; 4-byte UTF-8 emoji/CJK verifies raw UTF-8 JSON handling.
+        fs::write(
+            src_dir.join("emoji😀.dict.yaml"),
+            "---\nname: 词库😀𠀀\ncolumns:\n  - text\n  - code\n  - weight\n...\n你好\tni hao\t100\n你好\tni hao\t200\n",
+        )
+        .unwrap();
+
+        let bin_path = out_dir.join("dictionary.bin");
+        let manifest_path = out_dir.join("manifest.json");
+        let c_src = CString::new(src_dir.to_str().unwrap()).unwrap();
+        let c_bin = CString::new(bin_path.to_str().unwrap()).unwrap();
+        let c_manifest = CString::new(manifest_path.to_str().unwrap()).unwrap();
+
+        let mut out_ptr: *mut c_char = std::ptr::null_mut();
+        let rc = unsafe {
+            yivacy_compile_dictionary_dir(
+                c_src.as_ptr(),
+                c_bin.as_ptr(),
+                c_manifest.as_ptr(),
+                &mut out_ptr,
+            )
+        };
+        assert_eq!(rc, 0);
+        assert!(!out_ptr.is_null());
+
+        let json_str = unsafe { CStr::from_ptr(out_ptr) }
+            .to_str()
+            .expect("FFI output must be valid UTF-8")
+            .to_owned();
+        unsafe { yivacy_dict_string_free(out_ptr) };
+
+        let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["total_rows"], 1);
+        assert_eq!(parsed["warning_count"], 1);
+        assert_eq!(parsed["files"][0]["name"], "词库😀𠀀");
+
+        let manifest_raw = fs::read_to_string(&manifest_path).unwrap();
+        let manifest_json: serde_json::Value = serde_json::from_str(&manifest_raw).unwrap();
+        assert!(manifest_json.get("warnings").is_none());
+        assert_eq!(manifest_json["warning_count"], 1);
+        assert_eq!(manifest_json["total_rows"], 1);
+        assert!(manifest_json["source_digest"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(manifest_json["files"].as_array().map(Vec::len), Some(1));
 
         let _ = fs::remove_dir_all(&root);
     }

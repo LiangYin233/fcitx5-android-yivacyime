@@ -2,18 +2,24 @@ package org.fcitx.fcitx5.android.plugin.yivacy;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
-import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -40,10 +46,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
+    private static final String TAG = "YivacyPlugin";
     private static final int REQ_PICK_DICTS = 1001;
     private static final int REQ_PICK_OCTAGRAM = 1002;
     private static final int REQ_PICK_FCITX_TREE = 1003;
+    private static final int REQ_EXPORT_DICT = 1004;
+    private static final int REQ_EXPORT_OCTAGRAM = 1005;
     private static final int IO_BUFFER_SIZE = 64 * 1024;
+    private static final long MAX_MANIFEST_BYTES = 2L * 1024 * 1024;
 
     private static final String REMOTE_DICT_NAME = "dictionary.bin";
     private static final String REMOTE_OCTAGRAM_NAME = "octagram.gram";
@@ -66,7 +76,9 @@ public class MainActivity extends Activity {
     private LinearLayout zeroRowWarningCard;
     private TextView octagramStatusText;
     private Button rebuildBtn;
+    private Button exportDictBtn;
     private Button clearDictsBtn;
+    private Button exportOctagramBtn;
     private Button removeOctagramBtn;
 
     private AlertDialog progressDialog;
@@ -107,8 +119,32 @@ public class MainActivity extends Activity {
     }
 
     private void buildUi() {
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setBackgroundColor(Color.parseColor("#F8FAFC"));
+
+        LinearLayout headerBar = new LinearLayout(this);
+        headerBar.setOrientation(LinearLayout.VERTICAL);
+        headerBar.setBackgroundColor(Color.WHITE);
+
+        TextView headerTitle = new TextView(this);
+        headerTitle.setText("字在输入法 · 词库与模型管理");
+        headerTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
+        headerTitle.setTypeface(null, Typeface.BOLD);
+        headerTitle.setTextColor(Color.parseColor("#0F172A"));
+        headerTitle.setPadding(dp(16), dp(14), dp(16), dp(14));
+        headerBar.addView(headerTitle);
+
+        View headerDivider = new View(this);
+        headerDivider.setBackgroundColor(Color.parseColor("#E2E8F0"));
+        headerBar.addView(headerDivider, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+        outer.addView(headerBar, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
         ScrollView scrollView = new ScrollView(this);
         scrollView.setBackgroundColor(Color.parseColor("#F8FAFC"));
+        scrollView.setClipToPadding(false);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -119,7 +155,48 @@ public class MainActivity extends Activity {
         buildDictionaryCard(root);
         buildOctagramCard(root);
 
-        setContentView(scrollView);
+        outer.addView(scrollView, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        outer.setOnApplyWindowInsetsListener((v, insets) -> {
+            int[] sys = extractSystemBarInsets(insets);
+            headerBar.setPadding(sys[0], sys[1], sys[2], 0);
+            scrollView.setPadding(sys[0], 0, sys[2], sys[3]);
+            return insets;
+        });
+
+        setContentView(outer);
+        configureSystemBarsAppearance();
+        outer.requestApplyInsets();
+    }
+
+    private void configureSystemBarsAppearance() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(mask, mask);
+            }
+        }
+    }
+
+    private static int[] extractSystemBarInsets(WindowInsets insets) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            android.graphics.Insets bar = insets.getInsets(WindowInsets.Type.systemBars());
+            return new int[]{bar.left, bar.top, bar.right, bar.bottom};
+        }
+        return extractLegacyInsets(insets);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int[] extractLegacyInsets(WindowInsets insets) {
+        return new int[]{
+            insets.getSystemWindowInsetLeft(),
+            insets.getSystemWindowInsetTop(),
+            insets.getSystemWindowInsetRight(),
+            insets.getSystemWindowInsetBottom()
+        };
     }
 
     private void buildStatusCard(LinearLayout root) {
@@ -172,6 +249,13 @@ public class MainActivity extends Activity {
             0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         rebuildLp.setMarginEnd(dp(8));
         dictActionRow.addView(rebuildBtn, rebuildLp);
+
+        exportDictBtn = createButton("导出词库", false);
+        exportDictBtn.setOnClickListener(v -> launchExportPicker(REMOTE_DICT_NAME, REQ_EXPORT_DICT));
+        LinearLayout.LayoutParams exportDictLp = new LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        exportDictLp.setMarginEnd(dp(8));
+        dictActionRow.addView(exportDictBtn, exportDictLp);
 
         clearDictsBtn = createDangerButton("清空词库");
         clearDictsBtn.setOnClickListener(v -> confirmClearDictionaries());
@@ -234,6 +318,13 @@ public class MainActivity extends Activity {
         octImportLp.setMarginEnd(dp(8));
         octRow.addView(importOctBtn, octImportLp);
 
+        exportOctagramBtn = createButton("导出", false);
+        exportOctagramBtn.setOnClickListener(v -> launchExportPicker(REMOTE_OCTAGRAM_NAME, REQ_EXPORT_OCTAGRAM));
+        LinearLayout.LayoutParams exportOctLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        exportOctLp.setMarginEnd(dp(8));
+        octRow.addView(exportOctagramBtn, exportOctLp);
+
         removeOctagramBtn = createDangerButton("移除模型");
         removeOctagramBtn.setOnClickListener(v -> confirmRemoveOctagram());
         octRow.addView(removeOctagramBtn, new LinearLayout.LayoutParams(
@@ -280,6 +371,8 @@ public class MainActivity extends Activity {
         Button btn = new Button(this);
         btn.setText(text);
         btn.setAllCaps(false);
+        btn.setStateListAnimator(null);
+        btn.setElevation(0f);
         btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         btn.setPadding(dp(14), dp(10), dp(14), dp(10));
         if (primary) {
@@ -296,6 +389,8 @@ public class MainActivity extends Activity {
         Button btn = new Button(this);
         btn.setText(text);
         btn.setAllCaps(false);
+        btn.setStateListAnimator(null);
+        btn.setElevation(0f);
         btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         btn.setPadding(dp(12), dp(8), dp(12), dp(8));
         btn.setBackgroundResource(R.drawable.bg_btn_danger);
@@ -329,11 +424,12 @@ public class MainActivity extends Activity {
             syncStatusText.setText("Fcitx5 同步状态：已授权数据目录，导入或修改后会自动同步");
             syncStatusText.setTextColor(Color.parseColor("#15803D"));
         } else {
-            syncStatusText.setText("Fcitx5 同步状态：尚未授权目录（请在弹窗中选择「Fcitx 5 for Android」根目录或 data 目录）");
+            syncStatusText.setText("Fcitx5 同步状态：尚未授权（授权时请点左上角「☰」选「Fcitx 5 for Android」，不要选 Android/data）");
             syncStatusText.setTextColor(Color.parseColor("#B45309"));
         }
 
         rebuildBtn.setEnabled(yamlFiles.length > 0);
+        exportDictBtn.setEnabled(hasCompiledBin);
         clearDictsBtn.setEnabled(yamlFiles.length > 0 || hasCompiledBin);
 
         dictListContainer.removeAllViews();
@@ -375,9 +471,11 @@ public class MainActivity extends Activity {
                 .getString(PREF_OCTAGRAM_NAME, REMOTE_OCTAGRAM_NAME);
             octagramStatusText.setText(String.format(
                 Locale.CHINA, "当前模型：%s（%s）", octName, formatFileSize(octagramFile.length())));
+            exportOctagramBtn.setEnabled(true);
             removeOctagramBtn.setEnabled(true);
         } else {
             octagramStatusText.setText("当前模型：未导入");
+            exportOctagramBtn.setEnabled(false);
             removeOctagramBtn.setEnabled(false);
         }
     }
@@ -451,20 +549,61 @@ public class MainActivity extends Activity {
     }
 
     private void launchTreePicker() {
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-        intent.addFlags(
-            Intent.FLAG_GRANT_READ_URI_PERMISSION
-                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
-        try {
-            intent.putExtra(
-                DocumentsContract.EXTRA_INITIAL_URI,
-                FcitxSyncHelper.buildInitialFcitxTreeUri(BuildConfig.MAIN_APPLICATION_ID));
-        } catch (Exception ignored) {
-            // Optional initial URI hint
+        String authority = FcitxSyncHelper.discoverFcitxDocumentsAuthority(
+            this, BuildConfig.MAIN_APPLICATION_ID);
+        if (authority != null) {
+            new AlertDialog.Builder(this)
+                .setTitle("如何授权 Fcitx5 数据目录")
+                .setMessage(
+                    "Android 系统禁止直接在「内部存储 → Android/data」中授权。\n\n"
+                        + "请在下一步打开的界面中：\n"
+                        + "1. 点击左上角菜单「☰」\n"
+                        + "2. 选择「小企鹅输入法 5 / Fcitx 5 for Android」（若已自动定位则无需切换）\n"
+                        + "3. 点击底部「使用此文件夹」")
+                .setPositiveButton("打开目录选择器", (d, w) -> startTreePickerActivity())
+                .setNegativeButton("取消", null)
+                .show();
+        } else {
+            new AlertDialog.Builder(this)
+                .setTitle("未检测到 Fcitx5 文档提供器")
+                .setMessage(
+                    "当前未检测到「Fcitx 5 for Android」（"
+                        + BuildConfig.MAIN_APPLICATION_ID
+                        + "）暴露的文档提供器（可能尚未安装主程序，或当前系统版本未提供入口）。\n\n"
+                        + "建议安装或更新 Fcitx5 for Android 后重试；若仍无法授权，也可先导入词库后点击「导出词库」保存 dictionary.bin，再手动放入：\n"
+                        + "Android/data/" + BuildConfig.MAIN_APPLICATION_ID + "/files/data/yivacy/dictionary.bin")
+                .setPositiveButton("仍要尝试选择", (d, w) -> startTreePickerActivity())
+                .setNegativeButton("取消", null)
+                .show();
         }
-        startActivityForResult(intent, REQ_PICK_FCITX_TREE);
+    }
+
+    private void startTreePickerActivity() {
+        Intent preferred = FcitxSyncHelper.buildTreePickerIntent(
+            this, BuildConfig.MAIN_APPLICATION_ID, true);
+        try {
+            startActivityForResult(preferred, REQ_PICK_FCITX_TREE);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Intent fallback = FcitxSyncHelper.buildTreePickerIntent(
+                this, BuildConfig.MAIN_APPLICATION_ID, false);
+            try {
+                startActivityForResult(fallback, REQ_PICK_FCITX_TREE);
+            } catch (Throwable ex) {
+                showErrorDialog("无法打开目录选择器", formatThrowable(ex));
+            }
+        }
+    }
+
+    private void launchExportPicker(String defaultName, int requestCode) {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/octet-stream");
+        intent.putExtra(Intent.EXTRA_TITLE, defaultName);
+        try {
+            startActivityForResult(intent, requestCode);
+        } catch (Throwable t) {
+            showErrorDialog("无法打开文件保存选择器", formatThrowable(t));
+        }
     }
 
     private void openMainFcitxApp() {
@@ -494,12 +633,37 @@ public class MainActivity extends Activity {
                 handlePickedOctagram(uri);
             }
         } else if (requestCode == REQ_PICK_FCITX_TREE) {
+            Uri picked = data.getData();
+            if (picked != null
+                && "com.android.externalstorage.documents".equals(picked.getAuthority())
+                && FcitxSyncHelper.discoverFcitxDocumentsAuthority(
+                    this, BuildConfig.MAIN_APPLICATION_ID) != null) {
+                new AlertDialog.Builder(this)
+                    .setTitle("所选目录不是 Fcitx5 数据目录")
+                    .setMessage(
+                        "你选择的是普通内部存储目录，Fcitx5 无法读取该位置的文件。\n\n"
+                            + "请重新授权，并在系统文件选择器左上角菜单「☰」中选择「小企鹅输入法 5 / Fcitx 5 for Android」，再点击「使用此文件夹」。")
+                    .setPositiveButton("重新选择", (d, w) -> startTreePickerActivity())
+                    .setNegativeButton("取消", null)
+                    .show();
+                return;
+            }
             try {
                 FcitxSyncHelper.takePersistablePermission(this, data);
                 refreshUi();
                 syncPendingFilesAfterAuth();
-            } catch (Exception e) {
-                showErrorDialog("授权失败", "无法保存目录访问权限：" + e.getMessage());
+            } catch (Throwable t) {
+                showErrorDialog("授权失败", "无法保存目录访问权限：" + formatThrowable(t));
+            }
+        } else if (requestCode == REQ_EXPORT_DICT) {
+            Uri uri = data.getData();
+            if (uri != null) {
+                exportFileToUri(dictBinFile, uri, REMOTE_DICT_NAME);
+            }
+        } else if (requestCode == REQ_EXPORT_OCTAGRAM) {
+            Uri uri = data.getData();
+            if (uri != null) {
+                exportFileToUri(octagramFile, uri, REMOTE_OCTAGRAM_NAME);
             }
         }
     }
@@ -560,21 +724,22 @@ public class MainActivity extends Activity {
                     copiedFiles.add(dest);
                 }
                 CompileOutcome outcome = compileAndSyncInternal();
-                runOnUiThread(() -> {
+                runUiSafe(() -> {
                     dismissProgress();
                     refreshUi();
                     handleCompileOutcome(outcome, "词库已导入并编译完成");
                 });
-            } catch (Exception e) {
+            } catch (Throwable t) {
                 for (File f : copiedFiles) {
                     if (!dictBinFile.exists()) {
                         f.delete();
                     }
                 }
-                runOnUiThread(() -> {
+                String detail = formatThrowable(t);
+                runUiSafe(() -> {
                     dismissProgress();
                     refreshUi();
-                    showErrorDialog("导入词库失败", e.getMessage());
+                    showErrorDialog("导入词库失败", detail);
                 });
             }
         });
@@ -589,7 +754,7 @@ public class MainActivity extends Activity {
                 long rows = YivacyDictCompiler.validateBin(tmpBin);
                 if (rows < 0) {
                     tmpBin.delete();
-                    runOnUiThread(() -> {
+                    runUiSafe(() -> {
                         dismissProgress();
                         showErrorDialog("词库校验失败", "「" + name + "」不是有效的字在 dictionary.bin 词库文件。");
                     });
@@ -604,16 +769,17 @@ public class MainActivity extends Activity {
                     .apply();
 
                 SyncResult sync = syncFileIfAuthorized(dictBinFile, REMOTE_DICT_NAME);
-                runOnUiThread(() -> {
+                runUiSafe(() -> {
                     dismissProgress();
                     refreshUi();
                     notifyAfterSync(sync, String.format(Locale.CHINA, "已导入词库（%,d 条）", rows));
                 });
-            } catch (Exception e) {
+            } catch (Throwable t) {
                 tmpBin.delete();
-                runOnUiThread(() -> {
+                String detail = formatThrowable(t);
+                runUiSafe(() -> {
                     dismissProgress();
-                    showErrorDialog("导入失败", e.getMessage());
+                    showErrorDialog("导入失败", detail);
                 });
             }
         });
@@ -632,7 +798,7 @@ public class MainActivity extends Activity {
                 copyUriToFile(uri, tmp);
                 if (tmp.length() == 0) {
                     tmp.delete();
-                    runOnUiThread(() -> {
+                    runUiSafe(() -> {
                         dismissProgress();
                         showErrorDialog("导入失败", "选择的模型文件为空。");
                     });
@@ -644,16 +810,17 @@ public class MainActivity extends Activity {
                     .apply();
 
                 SyncResult sync = syncFileIfAuthorized(octagramFile, REMOTE_OCTAGRAM_NAME);
-                runOnUiThread(() -> {
+                runUiSafe(() -> {
                     dismissProgress();
                     refreshUi();
                     notifyAfterSync(sync, "Octagram 模型已导入");
                 });
-            } catch (Exception e) {
+            } catch (Throwable t) {
                 tmp.delete();
-                runOnUiThread(() -> {
+                String detail = formatThrowable(t);
+                runUiSafe(() -> {
                     dismissProgress();
-                    showErrorDialog("导入模型失败", e.getMessage());
+                    showErrorDialog("导入模型失败", detail);
                 });
             }
         });
@@ -671,24 +838,33 @@ public class MainActivity extends Activity {
     private void removeSingleDictionary(File file) {
         showProgress("正在移除词库并重新生成…");
         worker.execute(() -> {
-            file.delete();
-            if (listDictYamlFiles().length == 0) {
-                dictBinFile.delete();
-                manifestFile.delete();
-                deleteRemoteIfAuthorized(REMOTE_DICT_NAME);
-                runOnUiThread(() -> {
+            try {
+                file.delete();
+                if (listDictYamlFiles().length == 0) {
+                    dictBinFile.delete();
+                    manifestFile.delete();
+                    deleteRemoteIfAuthorized(REMOTE_DICT_NAME);
+                    runUiSafe(() -> {
+                        dismissProgress();
+                        refreshUi();
+                        Toast.makeText(this, "已移除词库并清空缓存", Toast.LENGTH_SHORT).show();
+                    });
+                    return;
+                }
+                CompileOutcome outcome = compileAndSyncInternal();
+                runUiSafe(() -> {
                     dismissProgress();
                     refreshUi();
-                    Toast.makeText(this, "已移除词库并清空缓存", Toast.LENGTH_SHORT).show();
+                    handleCompileOutcome(outcome, "词库已移除并重新生成");
                 });
-                return;
+            } catch (Throwable t) {
+                String detail = formatThrowable(t);
+                runUiSafe(() -> {
+                    dismissProgress();
+                    refreshUi();
+                    showErrorDialog("移除词库失败", detail);
+                });
             }
-            CompileOutcome outcome = compileAndSyncInternal();
-            runOnUiThread(() -> {
-                dismissProgress();
-                refreshUi();
-                handleCompileOutcome(outcome, "词库已移除并重新生成");
-            });
         });
     }
 
@@ -699,12 +875,21 @@ public class MainActivity extends Activity {
             .setPositiveButton("重新生成", (d, w) -> {
                 showProgress("正在编译词库…");
                 worker.execute(() -> {
-                    CompileOutcome outcome = compileAndSyncInternal();
-                    runOnUiThread(() -> {
-                        dismissProgress();
-                        refreshUi();
-                        handleCompileOutcome(outcome, "词库已重新生成");
-                    });
+                    try {
+                        CompileOutcome outcome = compileAndSyncInternal();
+                        runUiSafe(() -> {
+                            dismissProgress();
+                            refreshUi();
+                            handleCompileOutcome(outcome, "词库已重新生成");
+                        });
+                    } catch (Throwable t) {
+                        String detail = formatThrowable(t);
+                        runUiSafe(() -> {
+                            dismissProgress();
+                            refreshUi();
+                            showErrorDialog("词库编译失败", detail);
+                        });
+                    }
                 });
             })
             .setNegativeButton("取消", null)
@@ -718,16 +903,25 @@ public class MainActivity extends Activity {
             .setPositiveButton("清空", (d, w) -> {
                 showProgress("正在清空词库…");
                 worker.execute(() -> {
-                    clearYamlDictsInternal();
-                    clearDirectBinMeta();
-                    dictBinFile.delete();
-                    manifestFile.delete();
-                    deleteRemoteIfAuthorized(REMOTE_DICT_NAME);
-                    runOnUiThread(() -> {
-                        dismissProgress();
-                        refreshUi();
-                        Toast.makeText(this, "词库已清空", Toast.LENGTH_SHORT).show();
-                    });
+                    try {
+                        clearYamlDictsInternal();
+                        clearDirectBinMeta();
+                        dictBinFile.delete();
+                        manifestFile.delete();
+                        deleteRemoteIfAuthorized(REMOTE_DICT_NAME);
+                        runUiSafe(() -> {
+                            dismissProgress();
+                            refreshUi();
+                            Toast.makeText(this, "词库已清空", Toast.LENGTH_SHORT).show();
+                        });
+                    } catch (Throwable t) {
+                        String detail = formatThrowable(t);
+                        runUiSafe(() -> {
+                            dismissProgress();
+                            refreshUi();
+                            showErrorDialog("清空词库失败", detail);
+                        });
+                    }
                 });
             })
             .setNegativeButton("取消", null)
@@ -741,20 +935,83 @@ public class MainActivity extends Activity {
             .setPositiveButton("移除", (d, w) -> {
                 showProgress("正在移除模型…");
                 worker.execute(() -> {
-                    octagramFile.delete();
-                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                        .remove(PREF_OCTAGRAM_NAME)
-                        .apply();
-                    deleteRemoteIfAuthorized(REMOTE_OCTAGRAM_NAME);
-                    runOnUiThread(() -> {
-                        dismissProgress();
-                        refreshUi();
-                        Toast.makeText(this, "Octagram 模型已移除", Toast.LENGTH_SHORT).show();
-                    });
+                    try {
+                        octagramFile.delete();
+                        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                            .remove(PREF_OCTAGRAM_NAME)
+                            .apply();
+                        deleteRemoteIfAuthorized(REMOTE_OCTAGRAM_NAME);
+                        runUiSafe(() -> {
+                            dismissProgress();
+                            refreshUi();
+                            Toast.makeText(this, "Octagram 模型已移除", Toast.LENGTH_SHORT).show();
+                        });
+                    } catch (Throwable t) {
+                        String detail = formatThrowable(t);
+                        runUiSafe(() -> {
+                            dismissProgress();
+                            refreshUi();
+                            showErrorDialog("移除模型失败", detail);
+                        });
+                    }
                 });
             })
             .setNegativeButton("取消", null)
             .show();
+    }
+
+    private void exportFileToUri(File localFile, Uri destUri, String targetRemoteName) {
+        if (!localFile.isFile()) {
+            showErrorDialog("无法导出", "尚未生成可导出的文件：" + targetRemoteName);
+            return;
+        }
+        showProgress("正在导出 " + targetRemoteName + "…");
+        worker.execute(() -> {
+            try {
+                try (InputStream in = new FileInputStream(localFile);
+                     OutputStream out = openExportOutputStream(destUri)) {
+                    if (out == null) {
+                        throw new IOException("无法打开导出文件输出流");
+                    }
+                    byte[] buf = new byte[IO_BUFFER_SIZE];
+                    int read;
+                    while ((read = in.read(buf)) != -1) {
+                        out.write(buf, 0, read);
+                    }
+                    out.flush();
+                }
+                runUiSafe(() -> {
+                    dismissProgress();
+                    new AlertDialog.Builder(this)
+                        .setTitle("导出成功")
+                        .setMessage(
+                            "已将「" + targetRemoteName + "」保存到你选择的位置。\n\n"
+                                + "如需手动放置到 Fcitx5 数据目录，请将该文件复制到：\n"
+                                + "Android/data/" + BuildConfig.MAIN_APPLICATION_ID
+                                + "/files/data/yivacy/" + targetRemoteName)
+                        .setPositiveButton("确定", null)
+                        .show();
+                });
+            } catch (Throwable t) {
+                String detail = formatThrowable(t);
+                runUiSafe(() -> {
+                    dismissProgress();
+                    showErrorDialog("导出失败", detail);
+                });
+            }
+        });
+    }
+
+    private OutputStream openExportOutputStream(Uri destUri) throws IOException {
+        try {
+            OutputStream out = getContentResolver().openOutputStream(destUri, "wt");
+            if (out != null) {
+                return out;
+            }
+        } catch (IllegalArgumentException | UnsupportedOperationException ignored) {
+            // Fall back to default write mode if provider does not recognize "wt"
+        }
+        return getContentResolver().openOutputStream(destUri);
     }
 
     private CompileOutcome compileAndSyncInternal() {
@@ -838,13 +1095,13 @@ public class MainActivity extends Activity {
                         FcitxSyncHelper.syncFileToFcitx(this, treeUri, octagramFile, REMOTE_OCTAGRAM_NAME);
                     }
                 }
-            } catch (Exception e) {
+            } catch (Throwable t) {
                 ok = false;
-                errMsg = e.getMessage();
+                errMsg = formatThrowable(t);
             }
             final boolean finalOk = ok;
             final String finalErr = errMsg;
-            runOnUiThread(() -> {
+            runUiSafe(() -> {
                 dismissProgress();
                 refreshUi();
                 if (finalOk) {
@@ -912,8 +1169,12 @@ public class MainActivity extends Activity {
         if (!manifestFile.isFile()) {
             return null;
         }
+        long len = manifestFile.length();
+        if (len <= 0 || len > MAX_MANIFEST_BYTES) {
+            return null;
+        }
         try (InputStream in = new FileInputStream(manifestFile)) {
-            byte[] buf = new byte[(int) manifestFile.length()];
+            byte[] buf = new byte[(int) len];
             int off = 0;
             while (off < buf.length) {
                 int r = in.read(buf, off, buf.length - off);
@@ -921,7 +1182,7 @@ public class MainActivity extends Activity {
                 off += r;
             }
             return new JSONObject(new String(buf, 0, off, StandardCharsets.UTF_8));
-        } catch (Exception e) {
+        } catch (Throwable t) {
             return null;
         }
     }
@@ -1050,11 +1311,45 @@ public class MainActivity extends Activity {
         progressDialog = null;
     }
 
+    private void runUiSafe(Runnable action) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            action.run();
+        });
+    }
+
+    private String formatThrowable(Throwable t) {
+        Log.e(TAG, "操作异常", t);
+        String msg = t.getMessage();
+        StringBuilder sb = new StringBuilder(t.getClass().getSimpleName());
+        if (msg != null && !msg.isEmpty()) {
+            sb.append("：").append(msg);
+        }
+        Throwable cause = t.getCause();
+        if (cause != null && cause != t) {
+            sb.append("\n原因：").append(cause.getClass().getSimpleName());
+            if (cause.getMessage() != null && !cause.getMessage().isEmpty()) {
+                sb.append("：").append(cause.getMessage());
+            }
+        }
+        return sb.toString();
+    }
+
     private void showErrorDialog(String title, String message) {
+        String body = (message != null && !message.isEmpty()) ? message : "未知错误";
         new AlertDialog.Builder(this)
             .setTitle(title)
-            .setMessage(message)
+            .setMessage(body)
             .setPositiveButton("确定", null)
+            .setNeutralButton("复制详情", (d, w) -> {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText(title, title + "\n" + body));
+                    Toast.makeText(this, "已复制错误信息", Toast.LENGTH_SHORT).show();
+                }
+            })
             .show();
     }
 

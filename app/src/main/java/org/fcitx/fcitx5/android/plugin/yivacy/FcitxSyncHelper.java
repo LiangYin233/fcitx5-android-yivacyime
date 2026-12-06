@@ -5,8 +5,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.UriPermission;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.provider.DocumentsContract;
 
 import java.io.File;
@@ -55,13 +58,89 @@ final class FcitxSyncHelper {
         return false;
     }
 
-    static Uri buildInitialFcitxTreeUri(String mainAppId) {
-        return DocumentsContract.buildRootUri(mainAppId + ".fileprovider", "files");
+    static String discoverFcitxDocumentsAuthority(Context context, String mainAppId) {
+        if (mainAppId == null || mainAppId.isEmpty()) {
+            return null;
+        }
+        try {
+            PackageManager pm = context.getPackageManager();
+            Intent query = new Intent(DocumentsContract.PROVIDER_INTERFACE).setPackage(mainAppId);
+            List<ResolveInfo> providers = pm.queryIntentContentProviders(query, 0);
+            if (providers != null) {
+                for (ResolveInfo ri : providers) {
+                    if (ri.providerInfo != null
+                        && ri.providerInfo.authority != null
+                        && !ri.providerInfo.authority.isEmpty()) {
+                        return ri.providerInfo.authority;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            return null;
+        }
+        return null;
     }
 
-    static void takePersistablePermission(Context context, Intent data) {
+    static boolean isFcitxTreeUri(Context context, Uri treeUri, String mainAppId) {
+        if (treeUri == null) {
+            return false;
+        }
+        String treeAuth = treeUri.getAuthority();
+        if (treeAuth == null || treeAuth.isEmpty()) {
+            return false;
+        }
+        String discovered = discoverFcitxDocumentsAuthority(context, mainAppId);
+        if (discovered != null) {
+            return discovered.equals(treeAuth);
+        }
+        return !"com.android.externalstorage.documents".equals(treeAuth)
+            && treeAuth.startsWith(mainAppId);
+    }
+
+    static Intent buildTreePickerIntent(
+        Context context,
+        String mainAppId,
+        boolean preferAospDocumentsUi
+    ) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        intent.putExtra("android.provider.extra.SHOW_ADVANCED", true);
+
+        String authority = discoverFcitxDocumentsAuthority(context, mainAppId);
+        if (authority != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                intent.putExtra(
+                    DocumentsContract.EXTRA_INITIAL_URI,
+                    DocumentsContract.buildRootUri(authority, "files"));
+            } catch (Exception ignored) {
+                // Optional initial URI hint
+            }
+        }
+
+        if (preferAospDocumentsUi) {
+            PackageManager pm = context.getPackageManager();
+            String[] candidates = {
+                "com.google.android.documentsui",
+                "com.android.documentsui"
+            };
+            for (String pkg : candidates) {
+                Intent probe = new Intent(intent).setPackage(pkg);
+                if (pm.resolveActivity(probe, 0) != null) {
+                    intent.setPackage(pkg);
+                    break;
+                }
+            }
+        }
+        return intent;
+    }
+
+    static void takePersistablePermission(Context context, Intent data) throws IOException {
         if (data == null || data.getData() == null) {
-            return;
+            throw new IOException("未返回所选目录的 URI");
         }
         Uri uri = data.getData();
         int flags = data.getFlags()
@@ -69,7 +148,11 @@ final class FcitxSyncHelper {
         if (flags == 0) {
             flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
         }
-        context.getContentResolver().takePersistableUriPermission(uri, flags);
+        try {
+            context.getContentResolver().takePersistableUriPermission(uri, flags);
+        } catch (SecurityException e) {
+            throw new IOException("系统拒绝保存持久目录权限：" + e.getMessage(), e);
+        }
         saveTreeUri(context, uri);
     }
 

@@ -40,7 +40,7 @@ if (ANDROID)
     set_target_properties(yivacy_dict_compiler PROPERTIES
         IMPORTED_LOCATION "${YIVACY_DICT_COMPILER_LIB}"
     )
-    add_link_options("LINKER:--hash-style=gnu,--build-id=none")
+    add_link_options("LINKER:--hash-style=gnu,--build-id=none,-z,max-page-size=16384")
 
     set(FCITX5_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../.deps/fcitx5" CACHE PATH "Path to fcitx5 source")
     set(FCITX5_PREBUILT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../.deps/prebuilt" CACHE PATH "Path to fcitx5-android prebuilt")
