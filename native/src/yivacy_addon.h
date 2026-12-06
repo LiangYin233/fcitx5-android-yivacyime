@@ -83,6 +83,7 @@ private:
     uint64_t sessionToken_ = 0;
     uint64_t querySeq_ = 0;
     bool composing_ = false;
+    bool candidatesCurrent_ = false;
 };
 
 class YivacyAddon final : public fcitx::InputMethodEngineV3 {
@@ -141,6 +142,7 @@ private:
     void saveConfigAndReopen();
     void reloadIfDataChanged();
 
+    void applyConfig();
     void openEngineFromConfig();
     void destroyAllSessions();
     void syncSurroundingText(fcitx::InputContext *ic);

@@ -19,7 +19,6 @@ enum class OpenCCProfileOption {
 
 struct OpenCCProfileMeta {
     const char *configName;
-    const char *legacyName;
     const char *label;
     const char *shortLabel;
 };
@@ -27,12 +26,12 @@ struct OpenCCProfileMeta {
 inline constexpr size_t kOpenCCProfileCount = 6;
 
 inline constexpr OpenCCProfileMeta kOpenCCProfiles[kOpenCCProfileCount] = {
-    {"Unchanged", "Unchanged (Simplified)", "保持原文", "简体"},
-    {"S2T", "Traditional (OpenCC s2t)", "简体 → 繁体", "繁体"},
-    {"S2TW", "Traditional Taiwan (s2tw)", "简体 → 台湾正体", "台湾正体"},
-    {"S2TWP", "Traditional Taiwan Phrases (s2twp)", "简体 → 台湾正体（含惯用词）", "台湾惯用"},
-    {"S2HK", "Traditional Hong Kong (s2hk)", "简体 → 香港繁体", "香港繁体"},
-    {"S2HKP", "Traditional Hong Kong Phrases (s2hkp)", "简体 → 香港繁体（含惯用词）", "香港惯用"},
+    {"Unchanged", "保持原文", "简体"},
+    {"S2T", "简体 → 繁体", "繁体"},
+    {"S2TW", "简体 → 台湾正体", "台湾正体"},
+    {"S2TWP", "简体 → 台湾正体（含惯用词）", "台湾惯用"},
+    {"S2HK", "简体 → 香港繁体", "香港繁体"},
+    {"S2HKP", "简体 → 香港繁体（含惯用词）", "香港惯用"},
 };
 
 inline const OpenCCProfileMeta &openccProfileMeta(OpenCCProfileOption profile) noexcept {
@@ -50,7 +49,7 @@ inline bool unmarshallOption(OpenCCProfileOption &value,
                              bool /*partial*/) {
     const auto &raw = config.value();
     for (size_t i = 0; i < kOpenCCProfileCount; ++i) {
-        if (raw == kOpenCCProfiles[i].configName || raw == kOpenCCProfiles[i].legacyName) {
+        if (raw == kOpenCCProfiles[i].configName) {
             value = static_cast<OpenCCProfileOption>(i);
             return true;
         }

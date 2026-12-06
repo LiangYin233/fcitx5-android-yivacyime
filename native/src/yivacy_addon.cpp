@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <limits>
 
 #include <dlfcn.h>
 
@@ -30,6 +31,12 @@
 namespace yivacy {
 
 namespace {
+
+#if YIVACY_ENABLE_RERANKER
+constexpr bool kBuildHasReranker = true;
+#else
+constexpr bool kBuildHasReranker = false;
+#endif
 
 uint64_t nextSessionToken() {
     static uint64_t counter = 0;
@@ -342,6 +349,9 @@ YivacySession *YivacyState::ensureSession() {
     if (session_ && engineGeneration_ == addon_->engineGeneration()) {
         return session_.get();
     }
+    if (composing_) {
+        clearUi();
+    }
     destroySession();
     YivacySession *raw = nullptr;
     const uint32_t rc = yivacy_session_new(addon_->engineHandle(), &raw);
@@ -364,9 +374,15 @@ void YivacyState::commitInterrupted() {
     if (mode == InterruptCommitOption::None) {
         return;
     }
+    // Fcitx5 core already commits clientPreedit on focus-out for clients
+    // without ClientUnfocusCommit.
+    if (!ic_->hasFocus() &&
+        !ic_->capabilityFlags().test(fcitx::CapabilityFlag::ClientUnfocusCommit)) {
+        return;
+    }
     auto &panel = ic_->inputPanel();
     std::string text;
-    if (mode == InterruptCommitOption::FirstCandidate) {
+    if (mode == InterruptCommitOption::FirstCandidate && candidatesCurrent_) {
         if (const auto *list =
                 dynamic_cast<const fcitx::CommonCandidateList *>(panel.candidateList().get());
             list && list->totalSize() > 0) {
@@ -385,7 +401,6 @@ void YivacyState::commitInterrupted() {
 }
 
 void YivacyState::resetSession() {
-    commitInterrupted();
     ++querySeq_;
     if (!session_) {
         clearUi();
@@ -441,6 +456,7 @@ void YivacyState::renderSnapshot(const YivacySnapshot *snapshot, bool updateCand
         return;
     }
     composing_ = true;
+    candidatesCurrent_ = view->candidates_current;
 
     fcitx::Text preedit(view->preedit, fcitx::TextFormatFlag::Underline);
     preedit.setCursor(static_cast<int>(view->cursor_utf8_bytes));
@@ -554,7 +570,11 @@ void YivacyAddon::destroyAllSessions() {
     }
     instance_->inputContextManager().foreach([this](fcitx::InputContext *ic) {
         if (auto *state = ic->propertyFor(&factory_)) {
+            const bool wasComposing = state->isComposing();
             state->destroySession();
+            if (wasComposing) {
+                state->clearUi();
+            }
         }
         return true;
     });
@@ -612,11 +632,8 @@ void YivacyAddon::openEngineFromConfig() {
     }
 
 #if YIVACY_ENABLE_RERANKER
-    constexpr bool kBuildHasReranker = true;
     spec.reranker_dir = resolveRerankerDir();
     spec.ort_dylib_path = resolveSiblingOrtLibraryPath();
-#else
-    constexpr bool kBuildHasReranker = false;
 #endif
 
     spec.params = toRuntimeParameters(config_, kBuildHasReranker);
@@ -647,6 +664,10 @@ void YivacyAddon::openEngineFromConfig() {
     if (!opened.engine) {
         FCITX_ERROR() << "Failed to open Yivacy engine (code=" << opened.error_code
                       << ", stage=" << opened.open_stage << ")";
+        // Make the next activation retry opening.
+        loadedDictSig_ = {};
+        loadedOctagramSig_ = {};
+        hasLoadedEngineConfig_ = false;
         return;
     }
     engine_ = std::move(opened.engine);
@@ -829,16 +850,15 @@ void YivacyAddon::toggleSymbol() {
 void YivacyAddon::setConfig(const fcitx::RawConfig &raw) {
     config_.load(raw, true);
     fcitx::safeSaveAsIni(config_, "conf/yivacy.conf");
-    reloadConfig();
+    applyConfig();
 }
 
 void YivacyAddon::reloadConfig() {
     fcitx::readAsIni(config_, "conf/yivacy.conf");
-#if YIVACY_ENABLE_RERANKER
-    constexpr bool kBuildHasReranker = true;
-#else
-    constexpr bool kBuildHasReranker = false;
-#endif
+    applyConfig();
+}
+
+void YivacyAddon::applyConfig() {
     const RuntimeParameters nextParams = toRuntimeParameters(config_, kBuildHasReranker);
     if (!hasLoadedEngineConfig_ ||
         loadedOctagramEnabled_ != *config_.octagramEnabled ||
@@ -871,6 +891,10 @@ void YivacyAddon::activate(const fcitx::InputMethodEntry & /*entry*/,
 
 void YivacyAddon::deactivate(const fcitx::InputMethodEntry &entry,
                              fcitx::InputContextEvent &event) {
+    auto *ic = event.inputContext();
+    if (auto *state = ic->propertyFor(&factory_)) {
+        state->commitInterrupted();
+    }
     reset(entry, event);
     save();
 }
@@ -1126,6 +1150,37 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
             YivacySnapshot *raw = nullptr;
             const uint32_t rc = yivacy_session_edit_delete(session, &raw);
             applyEditAndSchedule(ic, state, raw, rc);
+            keyEvent.filterAndAccept();
+            return;
+        }
+        if (key.check(FcitxKey_Home) || key.check(FcitxKey_End)) {
+            const int target = key.check(FcitxKey_Home) ? 0 : std::numeric_limits<int>::max();
+            const int32_t delta =
+                computePreeditCursorDelta(curView->preedit, curView->cursor_utf8_bytes, target);
+            if (delta != 0) {
+                moveCompositionCursor(ic, state, session, delta);
+            }
+            keyEvent.filterAndAccept();
+            return;
+        }
+        if (key.check(FcitxKey_Tab) || key.check(FcitxKey_Page_Up) ||
+            key.check(FcitxKey_Page_Down)) {
+            if (candidateList && !candidateList->empty()) {
+                if (key.check(FcitxKey_Tab)) {
+                    if (auto *movable = candidateList->toCursorMovable()) {
+                        movable->nextCandidate();
+                    }
+                } else if (auto *pageable = candidateList->toPageable()) {
+                    if (key.check(FcitxKey_Page_Up)) {
+                        if (pageable->hasPrev()) {
+                            pageable->prev();
+                        }
+                    } else if (pageable->hasNext()) {
+                        pageable->next();
+                    }
+                }
+                ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+            }
             keyEvent.filterAndAccept();
             return;
         }
