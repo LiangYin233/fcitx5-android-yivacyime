@@ -1,5 +1,6 @@
 #include "yivacy_addon.h"
 
+#include <chrono>
 #include <filesystem>
 
 #include <dlfcn.h>
@@ -12,7 +13,9 @@
 #include <fcitx-utils/standardpaths.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputpanel.h>
+#include <fcitx/statusarea.h>
 #include <fcitx/text.h>
+#include <fcitx/userinterfacemanager.h>
 
 #ifndef YIVACY_ENABLE_RERANKER
 #define YIVACY_ENABLE_RERANKER 1
@@ -129,6 +132,43 @@ std::string resolveRerankerDir() {
     return onnxPath.parent_path().string();
 }
 #endif
+
+std::filesystem::path locateYivacyData(const char *relPath) {
+    return fcitx::StandardPaths::global().locate(fcitx::StandardPathsType::PkgData, relPath);
+}
+
+FileSignature inspectFileSignature(const std::filesystem::path &path) {
+    FileSignature sig;
+    if (path.empty()) {
+        return sig;
+    }
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec) || !std::filesystem::is_regular_file(path, ec)) {
+        return sig;
+    }
+    sig.exists = true;
+    sig.path = path.string();
+    sig.size = std::filesystem::file_size(path, ec);
+    if (ec) {
+        sig.size = 0;
+    }
+    const auto mtime = std::filesystem::last_write_time(path, ec);
+    if (!ec) {
+        sig.mtime_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                           mtime.time_since_epoch())
+                           .count();
+    }
+    return sig;
+}
+
+const char *kOpenCCActionNames[kOpenCCProfileCount] = {
+    "yivacy-opencc-unchanged",
+    "yivacy-opencc-s2t",
+    "yivacy-opencc-s2tw",
+    "yivacy-opencc-s2twp",
+    "yivacy-opencc-s2hk",
+    "yivacy-opencc-s2hkp",
+};
 
 } // namespace
 
@@ -289,6 +329,7 @@ YivacyAddon::YivacyAddon(fcitx::Instance *instance)
         });
 
     openEngineFromConfig();
+    initStatusActions();
 
     if (instance_) {
         instance_->inputContextManager().registerProperty("yivacyState", &factory_);
@@ -298,6 +339,10 @@ YivacyAddon::YivacyAddon(fcitx::Instance *instance)
 YivacyAddon::~YivacyAddon() {
     if (alive_) {
         alive_->store(false, std::memory_order_release);
+    }
+    actionConnections_.clear();
+    if (openccAction_) {
+        openccAction_->setMenu(nullptr);
     }
     // 1. Stop worker thread first so no off-thread query outlives engine/store.
     if (worker_) {
@@ -350,18 +395,22 @@ void YivacyAddon::openEngineFromConfig() {
     }
 #endif
 
-    const auto dictPath = fcitx::StandardPaths::global().locate(
-        fcitx::StandardPathsType::PkgData, "yivacy/dictionary.bin");
-    const auto emojiPath = fcitx::StandardPaths::global().locate(
-        fcitx::StandardPathsType::PkgData, "yivacy/emoji.json");
-    const auto symbolPath = fcitx::StandardPaths::global().locate(
-        fcitx::StandardPathsType::PkgData, "yivacy/symbol.json");
+    const auto dictPath = locateYivacyData("yivacy/dictionary.bin");
+    const auto octagramPath = locateYivacyData("yivacy/octagram.gram");
+    const auto emojiPath = locateYivacyData("yivacy/emoji.json");
+    const auto symbolPath = locateYivacyData("yivacy/symbol.json");
+
+    loadedDictSig_ = inspectFileSignature(dictPath);
+    loadedOctagramSig_ = inspectFileSignature(octagramPath);
 
     EngineOpenSpec spec;
     spec.dictionary_path = dictPath.string();
     spec.allow_missing_dictionary = dictPath.empty();
     if (dictPath.empty()) {
         FCITX_WARN() << "yivacy/dictionary.bin not found in PkgData; opening empty dictionary";
+    }
+    if (!octagramPath.empty()) {
+        spec.octagram_path = octagramPath.string();
     }
     if (!emojiPath.empty()) {
         spec.emoji_overrides_path = emojiPath.string();
@@ -382,6 +431,21 @@ void YivacyAddon::openEngineFromConfig() {
     spec.learning_store = learningStore_.get();
 
     EngineOpenResult opened = openYivacyEngine(spec);
+    if (!opened.engine && opened.open_stage == YIVACY_OPEN_STAGE_OCTAGRAM &&
+        !spec.octagram_path.empty()) {
+        FCITX_WARN() << "Failed to load octagram model at " << spec.octagram_path
+                     << " (code=" << opened.error_code << "); retrying without octagram";
+        spec.octagram_path.clear();
+        opened = openYivacyEngine(spec);
+    }
+    if (!opened.engine && opened.open_stage == YIVACY_OPEN_STAGE_DICTIONARY &&
+        !spec.dictionary_path.empty()) {
+        FCITX_WARN() << "Failed to load dictionary at " << spec.dictionary_path
+                     << " (code=" << opened.error_code << "); retrying with empty dictionary";
+        spec.dictionary_path.clear();
+        spec.allow_missing_dictionary = true;
+        opened = openYivacyEngine(spec);
+    }
     if (!opened.diagnostic.empty()) {
         FCITX_WARN() << "Yivacy engine open diagnostic: " << opened.diagnostic;
     }
@@ -395,7 +459,169 @@ void YivacyAddon::openEngineFromConfig() {
     FCITX_INFO() << "Yivacy engine opened: dict_size="
                  << yivacy_engine_dictionary_size(engine_.get())
                  << ", reranker_active=" << (opened.reranker_active ? "true" : "false")
+                 << ", octagram=" << (!spec.octagram_path.empty() ? "true" : "false")
                  << ", gen=" << engineGeneration_;
+}
+
+void YivacyAddon::reloadIfDataChanged() {
+    const auto dictSig = inspectFileSignature(locateYivacyData("yivacy/dictionary.bin"));
+    const auto octagramSig = inspectFileSignature(locateYivacyData("yivacy/octagram.gram"));
+    if (dictSig != loadedDictSig_ || octagramSig != loadedOctagramSig_) {
+        FCITX_INFO() << "Detected updated Yivacy dictionary/octagram data; reopening engine";
+        openEngineFromConfig();
+    }
+}
+
+std::unique_ptr<fcitx::SimpleAction> YivacyAddon::registerToggleAction(
+    fcitx::UserInterfaceManager &uiManager,
+    const char *name,
+    const char *shortText,
+    const char *longText,
+    std::function<void()> onActivated) {
+    auto action = std::make_unique<fcitx::SimpleAction>();
+    action->setCheckable(true);
+    action->setShortText(shortText);
+    action->setLongText(longText);
+    if (action->registerAction(name, &uiManager)) {
+        actionConnections_.emplace_back(
+            action->connect<fcitx::SimpleAction::Activated>(
+                [cb = std::move(onActivated)](fcitx::InputContext * /*ic*/) { cb(); }));
+    }
+    return action;
+}
+
+void YivacyAddon::initStatusActions() {
+    if (!instance_) {
+        return;
+    }
+    auto &uiManager = instance_->userInterfaceManager();
+
+    openccMenu_ = std::make_unique<fcitx::Menu>();
+    for (size_t i = 0; i < kOpenCCProfileCount; ++i) {
+        const auto profile = static_cast<OpenCCProfileOption>(i);
+        const auto &meta = openccProfileMeta(profile);
+        auto action = registerToggleAction(
+            uiManager, kOpenCCActionNames[i], meta.label, meta.label,
+            [this, profile]() { setOpenCCProfile(profile); });
+        if (action->id() != 0) {
+            openccMenu_->addAction(action.get());
+        }
+        openccProfileActions_[i] = std::move(action);
+    }
+
+    openccAction_ = registerToggleAction(
+        uiManager, "yivacy-opencc", "", "输出字形 / 简繁转换",
+        [this]() { toggleOpenCC(); });
+    openccAction_->setMenu(openccMenu_.get());
+
+    emojiAction_ = registerToggleAction(
+        uiManager, "yivacy-emoji", "表情联想", "完整词条匹配时显示 Emoji 候选",
+        [this]() { toggleEmoji(); });
+    symbolAction_ = registerToggleAction(
+        uiManager, "yivacy-symbol", "符号联想", "完整词条匹配时显示符号候选",
+        [this]() { toggleSymbol(); });
+
+    updateActionStates();
+}
+
+void YivacyAddon::registerStatusActionsOnIc(fcitx::InputContext *ic) {
+    if (!ic) {
+        return;
+    }
+    auto &statusArea = ic->statusArea();
+    if (openccAction_) {
+        statusArea.addAction(fcitx::StatusGroup::InputMethod, openccAction_.get());
+    }
+    if (emojiAction_) {
+        statusArea.addAction(fcitx::StatusGroup::InputMethod, emojiAction_.get());
+    }
+    if (symbolAction_) {
+        statusArea.addAction(fcitx::StatusGroup::InputMethod, symbolAction_.get());
+    }
+}
+
+void YivacyAddon::updateIcActions(fcitx::InputContext *ic) const {
+    if (!ic) {
+        return;
+    }
+    if (openccAction_) {
+        openccAction_->update(ic);
+    }
+    for (const auto &sub : openccProfileActions_) {
+        if (sub) {
+            sub->update(ic);
+        }
+    }
+    if (emojiAction_) {
+        emojiAction_->update(ic);
+    }
+    if (symbolAction_) {
+        symbolAction_->update(ic);
+    }
+}
+
+void YivacyAddon::updateActionStates() {
+    const auto profile = *config_.openccProfile;
+    if (profile != OpenCCProfileOption::Unchanged) {
+        lastTraditionalProfile_ = profile;
+    }
+    const bool traditionalActive = (profile != OpenCCProfileOption::Unchanged);
+    if (openccAction_) {
+        openccAction_->setChecked(traditionalActive);
+        openccAction_->setIcon(traditionalActive ? "fcitx-chttrans-active"
+                                                 : "fcitx-chttrans-inactive");
+        openccAction_->setShortText(openccProfileMeta(profile).shortLabel);
+    }
+    for (size_t i = 0; i < openccProfileActions_.size(); ++i) {
+        if (openccProfileActions_[i]) {
+            openccProfileActions_[i]->setChecked(i == static_cast<size_t>(profile));
+        }
+    }
+    if (emojiAction_) {
+        emojiAction_->setChecked(*config_.emojiEnabled);
+    }
+    if (symbolAction_) {
+        symbolAction_->setChecked(*config_.symbolEnabled);
+    }
+    if (!instance_) {
+        return;
+    }
+    instance_->inputContextManager().foreach([this](fcitx::InputContext *ic) {
+        updateIcActions(ic);
+        return true;
+    });
+}
+
+void YivacyAddon::saveConfigAndReopen() {
+    fcitx::safeSaveAsIni(config_, "conf/yivacy.conf");
+    openEngineFromConfig();
+    updateActionStates();
+}
+
+void YivacyAddon::setOpenCCProfile(OpenCCProfileOption profile) {
+    if (*config_.openccProfile == profile) {
+        return;
+    }
+    config_.openccProfile.setValue(profile);
+    saveConfigAndReopen();
+}
+
+void YivacyAddon::toggleOpenCC() {
+    const auto current = *config_.openccProfile;
+    const auto next = (current == OpenCCProfileOption::Unchanged)
+                          ? lastTraditionalProfile_
+                          : OpenCCProfileOption::Unchanged;
+    setOpenCCProfile(next);
+}
+
+void YivacyAddon::toggleEmoji() {
+    config_.emojiEnabled.setValue(!*config_.emojiEnabled);
+    saveConfigAndReopen();
+}
+
+void YivacyAddon::toggleSymbol() {
+    config_.symbolEnabled.setValue(!*config_.symbolEnabled);
+    saveConfigAndReopen();
 }
 
 void YivacyAddon::setConfig(const fcitx::RawConfig &raw) {
@@ -407,6 +633,7 @@ void YivacyAddon::setConfig(const fcitx::RawConfig &raw) {
 void YivacyAddon::reloadConfig() {
     fcitx::readAsIni(config_, "conf/yivacy.conf");
     openEngineFromConfig();
+    updateActionStates();
 }
 
 void YivacyAddon::save() {
@@ -420,7 +647,10 @@ void YivacyAddon::save() {
 
 void YivacyAddon::activate(const fcitx::InputMethodEntry & /*entry*/,
                            fcitx::InputContextEvent &event) {
+    reloadIfDataChanged();
     auto *ic = event.inputContext();
+    registerStatusActionsOnIc(ic);
+    updateIcActions(ic);
     if (auto *state = ic->propertyFor(&factory_)) {
         state->ensureSession();
     }

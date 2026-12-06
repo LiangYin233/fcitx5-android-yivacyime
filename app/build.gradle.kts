@@ -1,4 +1,5 @@
 import java.security.MessageDigest
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -32,7 +33,7 @@ android {
         @Suppress("UnstableApiUsage")
         externalNativeBuild {
             cmake {
-                targets("yivacy")
+                targets("yivacy", "yivacy_dict_jni")
                 arguments(
                     "-DANDROID_STL=c++_shared",
                     "-DFCITX5_SRC_DIR=$fcitx5SrcDir",
@@ -63,6 +64,7 @@ android {
 
     buildFeatures {
         resValues = true
+        buildConfig = true
     }
 
     compileOptions {
@@ -71,13 +73,27 @@ android {
     }
 
     signingConfigs {
-        val keystorePath = System.getenv("KEYSTORE_PATH")
-        if (!keystorePath.isNullOrBlank() && file(keystorePath).isFile) {
+        val signingProps = Properties().apply {
+            val propsFile = rootProject.file("signing.properties")
+            if (propsFile.isFile) {
+                propsFile.inputStream().use { load(it) }
+            }
+        }
+        val rawStorePath = System.getenv("KEYSTORE_PATH")
+            ?: signingProps.getProperty("storeFile")
+        val resolvedStoreFile = rawStorePath?.takeIf { it.isNotBlank() }?.let { path ->
+            val candidate = File(path)
+            if (candidate.isAbsolute) candidate else rootProject.file(path)
+        }
+        if (resolvedStoreFile != null && resolvedStoreFile.isFile) {
             create("release") {
-                storeFile = file(keystorePath)
-                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: ""
-                keyAlias = System.getenv("KEY_ALIAS") ?: ""
-                keyPassword = System.getenv("KEY_PASSWORD") ?: ""
+                storeFile = resolvedStoreFile
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                    ?: signingProps.getProperty("storePassword", "")
+                keyAlias = System.getenv("KEY_ALIAS")
+                    ?: signingProps.getProperty("keyAlias", "")
+                keyPassword = System.getenv("KEY_PASSWORD")
+                    ?: signingProps.getProperty("keyPassword", "")
             }
         }
     }
@@ -88,11 +104,13 @@ android {
             signingConfigs.findByName("release")?.let { signingConfig = it }
             resValue("string", "app_name", "@string/app_name_release")
             manifestPlaceholders["mainApplicationId"] = "org.fcitx.fcitx5.android"
+            buildConfigField("String", "MAIN_APPLICATION_ID", "\"org.fcitx.fcitx5.android\"")
         }
         debug {
             applicationIdSuffix = ".debug"
             resValue("string", "app_name", "@string/app_name_debug")
             manifestPlaceholders["mainApplicationId"] = "org.fcitx.fcitx5.android.debug"
+            buildConfigField("String", "MAIN_APPLICATION_ID", "\"org.fcitx.fcitx5.android.debug\"")
         }
     }
 
@@ -118,22 +136,14 @@ val yivacyShareDir = File(assetsDir, "usr/share/fcitx5/yivacy")
 
 val stageYivacyAssets by tasks.registering {
     group = "yivacy"
-    description = "Stage dictionary.bin and optional reranker assets into plugin assets"
+    description = "Stage optional reranker assets into plugin assets without built-in dictionary"
     doLast {
-        val explicitDict = providers.gradleProperty("yivacy.dictionaryPath").orNull
-        val dictCandidates = listOfNotNull(
-            explicitDict?.let { File(it) },
-            rootProject.file("third_party/yivacy-ime/build/dictionary.bin"),
-            rootProject.file("../YivacyIME/build/dictionary.bin")
-        )
-        val dictSource = dictCandidates.firstOrNull { it.isFile }
-            ?: throw GradleException(
-                "Could not locate dictionary.bin. Checked: ${dictCandidates.joinToString { it.absolutePath }}"
-            )
         yivacyShareDir.mkdirs()
-        val dictDest = File(yivacyShareDir, "dictionary.bin")
-        dictSource.copyTo(dictDest, overwrite = true)
-        logger.lifecycle("Staged dictionary.bin from ${dictSource.absolutePath} (${dictDest.length()} bytes)")
+        val staleDict = File(yivacyShareDir, "dictionary.bin")
+        if (staleDict.exists()) {
+            staleDict.delete()
+            logger.lifecycle("Removed stale built-in dictionary: ${staleDict.absolutePath}")
+        }
 
         val rerankerDestDir = File(yivacyShareDir, "reranker")
         if (enableReranker) {

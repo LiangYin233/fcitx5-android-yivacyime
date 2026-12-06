@@ -32,6 +32,14 @@ set_target_properties(yivacy_ffi PROPERTIES
 )
 
 if (ANDROID)
+    set(YIVACY_DICT_COMPILER_LIB "${YIVACY_FFI_ROOT}/${ANDROID_ABI}/libyivacy_dict_compiler.a")
+    if (NOT EXISTS "${YIVACY_DICT_COMPILER_LIB}")
+        message(FATAL_ERROR "YIVACY_DICT_COMPILER_LIB must point to an existing static library: '${YIVACY_DICT_COMPILER_LIB}'")
+    endif()
+    add_library(yivacy_dict_compiler STATIC IMPORTED GLOBAL)
+    set_target_properties(yivacy_dict_compiler PROPERTIES
+        IMPORTED_LOCATION "${YIVACY_DICT_COMPILER_LIB}"
+    )
     add_link_options("LINKER:--hash-style=gnu,--build-id=none")
 
     set(FCITX5_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../.deps/fcitx5" CACHE PATH "Path to fcitx5 source")
@@ -95,6 +103,19 @@ if (ANDROID)
     target_link_libraries(yivacy PRIVATE
         Fcitx5::Core
         yivacy_ffi
+        log
+        dl
+        m
+    )
+
+    add_library(yivacy_dict_jni SHARED
+        src/yivacy_dict_jni.c
+    )
+    set_target_properties(yivacy_dict_jni PROPERTIES LINKER_LANGUAGE C)
+    target_compile_options(yivacy_dict_jni PRIVATE -ffunction-sections -fdata-sections -Wall -Wextra)
+    target_link_options(yivacy_dict_jni PRIVATE -Wl,--gc-sections)
+    target_link_libraries(yivacy_dict_jni PRIVATE
+        yivacy_dict_compiler
         log
         dl
         m

@@ -1,9 +1,8 @@
 #pragma once
 
+#include <cstddef>
 #include <fcitx-config/configuration.h>
-#include <fcitx-config/enum.h>
 #include <fcitx-config/option.h>
-#include <fcitx-utils/i18n.h>
 
 #include "yivacy_session_core.h"
 
@@ -18,55 +17,130 @@ enum class OpenCCProfileOption {
     S2HKP = 5,
 };
 
-FCITX_CONFIG_ENUM_NAME_WITH_I18N(OpenCCProfileOption,
-                                 N_("Unchanged (Simplified)"),
-                                 N_("Traditional (OpenCC s2t)"),
-                                 N_("Traditional Taiwan (s2tw)"),
-                                 N_("Traditional Taiwan Phrases (s2twp)"),
-                                 N_("Traditional Hong Kong (s2hk)"),
-                                 N_("Traditional Hong Kong Phrases (s2hkp)"));
+struct OpenCCProfileMeta {
+    const char *configName;
+    const char *legacyName;
+    const char *label;
+    const char *shortLabel;
+};
+
+inline constexpr size_t kOpenCCProfileCount = 6;
+
+inline constexpr OpenCCProfileMeta kOpenCCProfiles[kOpenCCProfileCount] = {
+    {"Unchanged", "Unchanged (Simplified)", "保持原文", "简体"},
+    {"S2T", "Traditional (OpenCC s2t)", "简体 → 繁体", "繁体"},
+    {"S2TW", "Traditional Taiwan (s2tw)", "简体 → 台湾正体", "台湾正体"},
+    {"S2TWP", "Traditional Taiwan Phrases (s2twp)", "简体 → 台湾正体（含惯用词）", "台湾惯用"},
+    {"S2HK", "Traditional Hong Kong (s2hk)", "简体 → 香港繁体", "香港繁体"},
+    {"S2HKP", "Traditional Hong Kong Phrases (s2hkp)", "简体 → 香港繁体（含惯用词）", "香港惯用"},
+};
+
+inline const OpenCCProfileMeta &openccProfileMeta(OpenCCProfileOption profile) noexcept {
+    const auto idx = static_cast<size_t>(profile);
+    return kOpenCCProfiles[idx < kOpenCCProfileCount ? idx : 0];
+}
+
+inline void marshallOption(fcitx::RawConfig &config,
+                           const OpenCCProfileOption value) {
+    config = openccProfileMeta(value).configName;
+}
+
+inline bool unmarshallOption(OpenCCProfileOption &value,
+                             const fcitx::RawConfig &config,
+                             bool /*partial*/) {
+    const auto &raw = config.value();
+    for (size_t i = 0; i < kOpenCCProfileCount; ++i) {
+        if (raw == kOpenCCProfiles[i].configName || raw == kOpenCCProfiles[i].legacyName) {
+            value = static_cast<OpenCCProfileOption>(i);
+            return true;
+        }
+    }
+    return false;
+}
+
+inline void dumpDescriptionHelper(fcitx::RawConfig &config, OpenCCProfileOption *) {
+    for (size_t i = 0; i < kOpenCCProfileCount; ++i) {
+        config.setValueByPath("Enum/" + std::to_string(i), kOpenCCProfiles[i].configName);
+    }
+}
+
+struct OpenCCProfileOptionAnnotation {
+    bool skipDescription() const { return false; }
+    bool skipSave() const { return false; }
+    void dumpDescription(fcitx::RawConfig &config) const {
+        for (size_t i = 0; i < kOpenCCProfileCount; ++i) {
+            config.setValueByPath("EnumI18n/" + std::to_string(i), kOpenCCProfiles[i].label);
+        }
+        config.setValueByPath("Tooltip", "候选显示与上屏使用所选字形");
+    }
+};
 
 FCITX_CONFIGURATION(
     YivacyFuzzyConfig,
-    fcitx::Option<bool> zhZ{this, "ZhZ", _("zh <-> z"), false};
-    fcitx::Option<bool> chC{this, "ChC", _("ch <-> c"), false};
-    fcitx::Option<bool> shS{this, "ShS", _("sh <-> s"), false};
-    fcitx::Option<bool> anAng{this, "AnAng", _("an <-> ang"), false};
-    fcitx::Option<bool> enEng{this, "EnEng", _("en <-> eng"), false};
-    fcitx::Option<bool> inIng{this, "InIng", _("in <-> ing"), false};
-    fcitx::Option<bool> nl{this, "NL", _("n <-> l"), false};
-    fcitx::Option<bool> fh{this, "FH", _("f <-> h"), false};
+    fcitx::Option<bool> zhZ{this, "ZhZ", "zh / z", false};
+    fcitx::Option<bool> chC{this, "ChC", "ch / c", false};
+    fcitx::Option<bool> shS{this, "ShS", "sh / s", false};
+    fcitx::Option<bool> anAng{this, "AnAng", "an / ang", false};
+    fcitx::Option<bool> enEng{this, "EnEng", "en / eng", false};
+    fcitx::Option<bool> inIng{this, "InIng", "in / ing", false};
+    fcitx::Option<bool> nl{this, "NL", "n / l", false};
+    fcitx::Option<bool> fh{this, "FH", "f / h", false};
 );
+
+using BoolTooltipOption =
+    fcitx::OptionWithAnnotation<bool, fcitx::ToolTipAnnotation>;
+using FuzzyTooltipOption =
+    fcitx::OptionWithAnnotation<YivacyFuzzyConfig, fcitx::ToolTipAnnotation>;
+using OpenCCOption =
+    fcitx::OptionWithAnnotation<OpenCCProfileOption, OpenCCProfileOptionAnnotation>;
 
 FCITX_CONFIGURATION(
     YivacyConfig,
-    fcitx::Option<int, fcitx::IntConstrain> maxCorrectionEdits{
-        this, "MaxCorrectionEdits", _("Max spelling correction edits (0-2)"), 1,
-        fcitx::IntConstrain(0, 2)};
-    fcitx::Option<bool> abbrevFirstLetter{
-        this, "AbbrevFirstLetter", _("First-letter abbreviation"), true};
-    fcitx::Option<bool> abbrevZhChSh{
-        this, "AbbrevZhChSh", _("zh/ch/sh initial prefix abbreviation"), true};
-    fcitx::Option<YivacyFuzzyConfig> fuzzy{this, "Fuzzy", _("Fuzzy Pinyin")};
-
-    fcitx::Option<bool> emojiEnabled{this, "EmojiEnabled", _("Emoji candidates"), true};
-    fcitx::Option<bool> symbolEnabled{this, "SymbolEnabled", _("Symbol candidates"), true};
-    fcitx::OptionWithAnnotation<OpenCCProfileOption, OpenCCProfileOptionI18NAnnotation>
-        openccProfile{this, "OpenCCProfile", _("Traditional Chinese (OpenCC)"),
-                        OpenCCProfileOption::Unchanged};
-
-    fcitx::Option<bool> rerankerEnabled{
-        this, "RerankerEnabled", _("Neural sentence reranker (ONNX)"), true};
-    fcitx::Option<bool> rerankerContextEnabled{
-        this, "RerankerContextEnabled", _("Use recent committed context for reranker"), true};
     fcitx::Option<bool> learningEnabled{
-        this, "LearningEnabled", _("User learning persistence"), true};
+        this, "LearningEnabled", "个性化学习", true};
+    BoolTooltipOption abbrevFirstLetter{
+        this, "AbbrevFirstLetter", "首字母简拼", true,
+        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
+        fcitx::ToolTipAnnotation("例如 nh → 你好")};
+    BoolTooltipOption abbrevZhChSh{
+        this, "AbbrevZhChSh", "zh / ch / sh 简拼", true,
+        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
+        fcitx::ToolTipAnnotation("使用双字母声母简拼；末尾拼音补全始终保留")};
+    FuzzyTooltipOption fuzzy{
+        this, "Fuzzy", "模糊音", YivacyFuzzyConfig{},
+        fcitx::NoConstrain<YivacyFuzzyConfig>(),
+        fcitx::DefaultMarshaller<YivacyFuzzyConfig>(),
+        fcitx::ToolTipAnnotation("关闭时仅匹配标准拼音")};
+
+    BoolTooltipOption emojiEnabled{
+        this, "EmojiEnabled", "表情联想", true,
+        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
+        fcitx::ToolTipAnnotation("完整词条匹配时显示 Emoji 候选")};
+    BoolTooltipOption symbolEnabled{
+        this, "SymbolEnabled", "符号联想", true,
+        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
+        fcitx::ToolTipAnnotation("完整词条匹配时显示符号候选")};
+    OpenCCOption openccProfile{
+        this, "OpenCCProfile", "输出字形", OpenCCProfileOption::Unchanged};
+
+    BoolTooltipOption rerankerEnabled{
+        this, "RerankerEnabled", "YivacyIME-LM 神经重排", true,
+        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
+        fcitx::ToolTipAnnotation("本地 INT8 量化语言模型，融合上下文语义与拼音特征对长句候选端侧精排")};
+    BoolTooltipOption rerankerContextEnabled{
+        this, "RerankerContextEnabled", "神经重排会话内连续上屏上下文", true,
+        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
+        fcitx::ToolTipAnnotation("结合同会话最近已上屏文字做端侧条件重排")};
+    BoolTooltipOption octagramContextEnabled{
+        this, "OctagramContextEnabled", "Octagram 会话内连续上屏上下文", false,
+        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
+        fcitx::ToolTipAnnotation("保留同会话已上屏文字作搭配前文")};
 );
 
 inline RuntimeParameters toRuntimeParameters(const YivacyConfig &cfg,
                                               bool allowReranker) {
     RuntimeParameters p;
-    p.max_correction_edits = static_cast<uint8_t>(*cfg.maxCorrectionEdits);
+    p.max_correction_edits = 1;
     p.abbrev_first_letter = *cfg.abbrevFirstLetter;
     p.abbrev_zh_ch_sh = *cfg.abbrevZhChSh;
     p.fuzzy.zh_z = *cfg.fuzzy->zhZ;
@@ -77,6 +151,7 @@ inline RuntimeParameters toRuntimeParameters(const YivacyConfig &cfg,
     p.fuzzy.in_ing = *cfg.fuzzy->inIng;
     p.fuzzy.n_l = *cfg.fuzzy->nl;
     p.fuzzy.f_h = *cfg.fuzzy->fh;
+    p.octagram_context_enabled = *cfg.octagramContextEnabled;
     p.emoji_enabled = *cfg.emojiEnabled;
     p.symbol_enabled = *cfg.symbolEnabled;
     p.opencc_profile = static_cast<uint32_t>(*cfg.openccProfile);

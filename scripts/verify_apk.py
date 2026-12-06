@@ -29,6 +29,10 @@ def verify_apk(
         if expected_so not in names:
             raise AssertionError(f"Missing {expected_so} in APK")
 
+        expected_dict_jni = f"lib/{abi}/libyivacy_dict_jni.so"
+        if expected_dict_jni not in names:
+            raise AssertionError(f"Missing {expected_dict_jni} in APK")
+
         if expect_reranker:
             expected_ort = f"lib/{abi}/libonnxruntime.so"
             if expected_ort not in names:
@@ -50,7 +54,6 @@ def verify_apk(
             "assets/descriptor.json",
             "assets/usr/share/fcitx5/addon/yivacy.conf",
             "assets/usr/share/fcitx5/inputmethod/yivacy.conf",
-            "assets/usr/share/fcitx5/yivacy/dictionary.bin",
         ]
         if expect_reranker:
             required_assets.extend(
@@ -64,8 +67,14 @@ def verify_apk(
             if req not in names:
                 raise AssertionError(f"Missing required asset in APK: {req}")
 
+        forbidden_dict = "assets/usr/share/fcitx5/yivacy/dictionary.bin"
+        if forbidden_dict in names:
+            raise AssertionError(f"Built-in dictionary must not be bundled: {forbidden_dict}")
+
         descriptor = json.loads(zf.read("assets/descriptor.json").decode("utf-8"))
         files_map: dict[str, str] = descriptor["files"]
+        if "usr/share/fcitx5/yivacy/dictionary.bin" in files_map:
+            raise AssertionError("descriptor.json must not contain built-in dictionary.bin")
         for key, digest in files_map.items():
             if "\\" in key:
                 raise AssertionError(f"Backslash found in descriptor.json key: {key}")
@@ -117,6 +126,34 @@ def verify_apk(
                                 f"{expected_so} missing exported symbol fcitx_addon_factory_instance"
                             )
                         print("Verified exported symbol: fcitx_addon_factory_instance")
+
+                    dict_jni_file = extract_dir / "libyivacy_dict_jni.so"
+                    dict_jni_file.write_bytes(zf.read(expected_dict_jni))
+                    if readelf.exists():
+                        dict_needed = subprocess.check_output(
+                            [str(readelf), "-d", str(dict_jni_file)], text=True
+                        )
+                        print(f"=== {expected_dict_jni} NEEDED ===")
+                        for line in dict_needed.splitlines():
+                            if "NEEDED" in line:
+                                print(" ", line.strip())
+                        if "libc++_shared.so" in dict_needed or "libFcitx5" in dict_needed:
+                            raise AssertionError(
+                                f"{expected_dict_jni} must not depend on libc++_shared.so or libFcitx5"
+                            )
+                    if nm.exists():
+                        dict_syms = subprocess.check_output(
+                            [str(nm), "-D", "--defined-only", str(dict_jni_file)], text=True
+                        )
+                        for jni_sym in (
+                            "Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeCompileDirectory",
+                            "Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeValidateBin",
+                        ):
+                            if jni_sym not in dict_syms:
+                                raise AssertionError(
+                                    f"{expected_dict_jni} missing exported JNI symbol {jni_sym}"
+                                )
+                        print("Verified exported JNI symbols in libyivacy_dict_jni.so")
                     if expect_reranker:
                         ort_file = extract_dir / "libonnxruntime.so"
                         ort_file.write_bytes(zf.read(f"lib/{abi}/libonnxruntime.so"))

@@ -105,6 +105,29 @@ def build_android(
         shutil.copy2(built_lib, dest_lib)
         print(f"Staged {dest_lib} ({dest_lib.stat().st_size} bytes)")
 
+        dict_compiler_dir = root / "native" / "dict_compiler"
+        dict_cmd = [
+            "cargo",
+            f"+{RUST_TOOLCHAIN}",
+            "ndk",
+            "-t",
+            abi,
+            "--platform",
+            str(platform_level),
+            "build",
+            "--release",
+        ]
+        run(dict_cmd, env=env, cwd=dict_compiler_dir)
+
+        built_dict_lib = (
+            dict_compiler_dir / "target" / triple / "release" / "libyivacy_dict_compiler.a"
+        )
+        if not built_dict_lib.exists():
+            raise FileNotFoundError(f"Expected staticlib not found: {built_dict_lib}")
+        dest_dict_lib = dest_dir / "libyivacy_dict_compiler.a"
+        shutil.copy2(built_dict_lib, dest_dict_lib)
+        print(f"Staged {dest_dict_lib} ({dest_dict_lib.stat().st_size} bytes)")
+
 
 def build_host(root: Path, feature_mode: str) -> None:
     manifest = root / "third_party" / "yivacy-ime" / "packages" / "engine" / "Cargo.toml"

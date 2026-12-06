@@ -1,0 +1,15 @@
+[package]
+name = "yivacy-dict-compiler"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[lib]
+name = "yivacy_dict_compiler"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+serde_json = "=1.0.149"
+yivacy-dict = { path = "../../third_party/yivacy-ime/packages/engine/src/yivacy-dict" }
+yivacy-rime-import = { path = "../../third_party/yivacy-ime/tools/yivacy-rime-import" }

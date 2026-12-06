@@ -10,10 +10,6 @@ on:
         description: "Comma-separated Android ABIs (e.g. arm64-v8a or arm64-v8a,armeabi-v7a,x86_64)"
         required: false
         default: "arm64-v8a"
-      dictionary_url:
-        description: "Optional URL to download prebuilt dictionary.bin"
-        required: false
-        default: ""
 
 jobs:
   build:
@@ -67,21 +63,15 @@ jobs:
       - name: Prepare fcitx5 source and prebuilt dependencies
         run: python3 scripts/prepare_fcitx5_deps.py
 
-      - name: Run upstream yivacy-ffi Rust unit tests
-        run: cargo +1.96.0 test --manifest-path third_party/yivacy-ime/packages/engine/Cargo.toml -p yivacy-ffi
+      - name: Run upstream yivacy-ffi and dict compiler Rust unit tests
+        run: |
+          cargo +1.96.0 test --manifest-path third_party/yivacy-ime/packages/engine/Cargo.toml -p yivacy-ffi
+          cargo +1.96.0 test --manifest-path native/dict_compiler/Cargo.toml
 
-      - name: Prepare dictionary.bin for build and host tests
-        env:
-          DICT_URL: ${{ inputs.dictionary_url || vars.YIVACY_DICTIONARY_URL || '' }}
+      - name: Prepare smoke dictionary.bin for host C++ tests
         run: |
           mkdir -p build/ci
-          if [ -n "$DICT_URL" ]; then
-            curl -fL "$DICT_URL" -o build/ci/dictionary.bin
-          elif [ -f third_party/yivacy-ime/build/dictionary.bin ]; then
-            cp third_party/yivacy-ime/build/dictionary.bin build/ci/dictionary.bin
-          else
-            python3 scripts/gen_smoke_dict.py build/ci/dictionary.bin
-          fi
+          python3 scripts/gen_smoke_dict.py build/ci/dictionary.bin
 
       - name: Build host FFI staticlib and run C++ core tests
         env:
@@ -113,8 +103,7 @@ jobs:
           ./gradlew :app:assembleDebug :app:assembleRelease \
             --no-daemon --console=plain \
             "-Pyivacy.abis=${ABIS}" \
-            "-Pyivacy.ndkVersion=28.0.13004108" \
-            "-Pyivacy.dictionaryPath=${GITHUB_WORKSPACE}/build/ci/dictionary.bin"
+            "-Pyivacy.ndkVersion=28.0.13004108"
 
       - name: Verify built APKs
         env:

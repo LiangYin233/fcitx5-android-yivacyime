@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name_release">Yivacy IME for Fcitx5</string>
-    <string name="app_name_debug">Yivacy IME for Fcitx5 (Debug)</string>
-    <string name="description">Yivacy (字在) Pinyin input method engine plugin for Fcitx5 for Android.</string>
+    <string name="app_name_release">字在输入法 (Fcitx5 插件)</string>
+    <string name="app_name_debug">字在输入法 (Fcitx5 插件 Debug)</string>
+    <string name="description">适用于 Fcitx5 for Android 的字在（Yivacy IME）拼音输入法引擎插件。</string>
 </resources>

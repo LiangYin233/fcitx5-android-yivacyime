@@ -1,17 +1,23 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <fcitx-config/rawconfig.h>
+#include <fcitx-utils/signals.h>
+#include <fcitx/action.h>
 #include <fcitx/addonfactory.h>
 #include <fcitx/addonmanager.h>
 #include <fcitx/candidatelist.h>
 #include <fcitx/inputcontextproperty.h>
 #include <fcitx/inputmethodengine.h>
 #include <fcitx/instance.h>
+#include <fcitx/menu.h>
 
 #include "yivacy_config.h"
 #include "yivacy_session_core.h"
@@ -19,6 +25,15 @@
 namespace yivacy {
 
 class YivacyAddon;
+
+struct FileSignature {
+    bool exists = false;
+    std::string path;
+    uintmax_t size = 0;
+    int64_t mtime_ns = 0;
+
+    bool operator==(const FileSignature &) const = default;
+};
 
 class YivacyCandidateWord final : public fcitx::CandidateWord {
 public:
@@ -86,6 +101,23 @@ public:
     void scheduleCandidateQuery(fcitx::InputContext *ic, YivacyState *state);
 
 private:
+    void initStatusActions();
+    std::unique_ptr<fcitx::SimpleAction> registerToggleAction(
+        fcitx::UserInterfaceManager &uiManager,
+        const char *name,
+        const char *shortText,
+        const char *longText,
+        std::function<void()> onActivated);
+    void registerStatusActionsOnIc(fcitx::InputContext *ic);
+    void updateActionStates();
+    void updateIcActions(fcitx::InputContext *ic) const;
+    void setOpenCCProfile(OpenCCProfileOption profile);
+    void toggleOpenCC();
+    void toggleEmoji();
+    void toggleSymbol();
+    void saveConfigAndReopen();
+    void reloadIfDataChanged();
+
     void openEngineFromConfig();
     void destroyAllSessions();
     void cancelComposition(YivacySession *session, YivacyState *state);
@@ -107,6 +139,16 @@ private:
     uint64_t engineGeneration_ = 0;
     std::unique_ptr<CandidateWorker> worker_;
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+
+    std::array<std::unique_ptr<fcitx::SimpleAction>, kOpenCCProfileCount> openccProfileActions_;
+    std::unique_ptr<fcitx::Menu> openccMenu_;
+    std::unique_ptr<fcitx::SimpleAction> openccAction_;
+    std::unique_ptr<fcitx::SimpleAction> emojiAction_;
+    std::unique_ptr<fcitx::SimpleAction> symbolAction_;
+    std::vector<fcitx::ScopedConnection> actionConnections_;
+    OpenCCProfileOption lastTraditionalProfile_ = OpenCCProfileOption::S2T;
+    FileSignature loadedDictSig_;
+    FileSignature loadedOctagramSig_;
 };
 
 class YivacyAddonFactory final : public fcitx::AddonFactory {
