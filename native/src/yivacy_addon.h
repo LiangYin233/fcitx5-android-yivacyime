@@ -63,6 +63,7 @@ public:
 
     YivacySession *ensureSession();
     void resetSession();
+    void commitInterrupted();
     void destroySession();
 
     uint64_t sessionToken() const noexcept { return sessionToken_; }

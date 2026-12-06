@@ -356,7 +356,36 @@ YivacySession *YivacyState::ensureSession() {
     return session_.get();
 }
 
+void YivacyState::commitInterrupted() {
+    if (!ic_ || !composing_ || !addon_) {
+        return;
+    }
+    const auto mode = *addon_->config().interruptCommit;
+    if (mode == InterruptCommitOption::None) {
+        return;
+    }
+    auto &panel = ic_->inputPanel();
+    std::string text;
+    if (mode == InterruptCommitOption::FirstCandidate) {
+        if (const auto *list =
+                dynamic_cast<const fcitx::CommonCandidateList *>(panel.candidateList().get());
+            list && list->totalSize() > 0) {
+            text = list->candidateFromAll(0).text().toString();
+        }
+    }
+    if (text.empty()) {
+        text = panel.clientPreedit().toStringForCommit();
+        if (text.empty()) {
+            text = panel.preedit().toStringForCommit();
+        }
+    }
+    if (!text.empty()) {
+        ic_->commitString(text);
+    }
+}
+
 void YivacyState::resetSession() {
+    commitInterrupted();
     ++querySeq_;
     if (!session_) {
         clearUi();

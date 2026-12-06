@@ -75,6 +75,52 @@ struct OpenCCProfileOptionAnnotation {
     }
 };
 
+enum class InterruptCommitOption {
+    None = 0,
+    Pinyin = 1,
+    FirstCandidate = 2,
+};
+
+inline constexpr size_t kInterruptCommitCount = 3;
+inline constexpr const char *kInterruptCommitNames[kInterruptCommitCount] = {
+    "None", "Pinyin", "FirstCandidate"};
+inline constexpr const char *kInterruptCommitLabels[kInterruptCommitCount] = {
+    "不上屏", "上屏拼音", "上屏第一个选项"};
+
+inline void marshallOption(fcitx::RawConfig &config,
+                           const InterruptCommitOption value) {
+    config = kInterruptCommitNames[static_cast<size_t>(value)];
+}
+
+inline bool unmarshallOption(InterruptCommitOption &value,
+                             const fcitx::RawConfig &config,
+                             bool /*partial*/) {
+    for (size_t i = 0; i < kInterruptCommitCount; ++i) {
+        if (config.value() == kInterruptCommitNames[i]) {
+            value = static_cast<InterruptCommitOption>(i);
+            return true;
+        }
+    }
+    return false;
+}
+
+inline void dumpDescriptionHelper(fcitx::RawConfig &config, InterruptCommitOption *) {
+    for (size_t i = 0; i < kInterruptCommitCount; ++i) {
+        config.setValueByPath("Enum/" + std::to_string(i), kInterruptCommitNames[i]);
+    }
+}
+
+struct InterruptCommitOptionAnnotation {
+    bool skipDescription() const { return false; }
+    bool skipSave() const { return false; }
+    void dumpDescription(fcitx::RawConfig &config) const {
+        for (size_t i = 0; i < kInterruptCommitCount; ++i) {
+            config.setValueByPath("EnumI18n/" + std::to_string(i), kInterruptCommitLabels[i]);
+        }
+        config.setValueByPath("Tooltip", "输入被中断（失去焦点、切换输入法等）时对预编辑内容的处理");
+    }
+};
+
 FCITX_CONFIGURATION(
     YivacyFuzzyConfig,
     fcitx::Option<bool> zhZ{this, "ZhZ", "zh / z", false};
@@ -104,8 +150,13 @@ using CandidateTagsTooltipOption =
 using OpenCCOption =
     fcitx::OptionWithAnnotation<OpenCCProfileOption, OpenCCProfileOptionAnnotation>;
 
+using InterruptCommitConfigOption =
+    fcitx::OptionWithAnnotation<InterruptCommitOption, InterruptCommitOptionAnnotation>;
+
 FCITX_CONFIGURATION(
     YivacyConfig,
+    InterruptCommitConfigOption interruptCommit{
+        this, "InterruptCommit", "中断时预编辑处理", InterruptCommitOption::None};
     fcitx::Option<bool> learningEnabled{
         this, "LearningEnabled", "个性化学习", true};
     BoolTooltipOption abbrevFirstLetter{
