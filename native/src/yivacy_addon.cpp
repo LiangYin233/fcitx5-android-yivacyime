@@ -741,7 +741,7 @@ void YivacyAddon::initStatusActions() {
         uiManager, "yivacy-symbol", "符号联想", "完整词条匹配时显示符号候选",
         [this]() { toggleSymbol(); });
 
-    updateActionStates();
+    updateActionStates(false);
 }
 
 void YivacyAddon::registerStatusActionsOnIc(fcitx::InputContext *ic) {
@@ -758,6 +758,14 @@ void YivacyAddon::registerStatusActionsOnIc(fcitx::InputContext *ic) {
     if (symbolAction_) {
         statusArea.addAction(fcitx::StatusGroup::InputMethod, symbolAction_.get());
     }
+}
+
+bool YivacyAddon::isCurrentEngineFor(fcitx::InputContext *ic) const {
+    if (!instance_ || !ic) {
+        return false;
+    }
+    const auto *entry = instance_->inputMethodEntry(ic);
+    return entry && instance_->addonManager().lookupAddon(entry->addon()) == this;
 }
 
 void YivacyAddon::updateIcActions(fcitx::InputContext *ic) const {
@@ -778,12 +786,12 @@ void YivacyAddon::updateIcActions(fcitx::InputContext *ic) const {
     if (symbolAction_) {
         symbolAction_->update(ic);
     }
-    if (instance_ && instance_->inputMethodEngine(ic) == this) {
+    if (isCurrentEngineFor(ic)) {
         ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
     }
 }
 
-void YivacyAddon::updateActionStates() {
+void YivacyAddon::updateActionStates(bool notifyIcs) {
     const auto profile = *config_.openccProfile;
     if (profile != OpenCCProfileOption::Unchanged) {
         lastTraditionalProfile_ = profile;
@@ -806,7 +814,7 @@ void YivacyAddon::updateActionStates() {
     if (symbolAction_) {
         symbolAction_->setChecked(*config_.symbolEnabled);
     }
-    if (!instance_) {
+    if (!notifyIcs || !instance_) {
         return;
     }
     instance_->inputContextManager().foreach([this](fcitx::InputContext *ic) {
@@ -990,10 +998,7 @@ void YivacyAddon::onWorkerResult(uint64_t sessionToken,
 }
 
 void YivacyAddon::syncSurroundingText(fcitx::InputContext *ic) {
-    if (!ic) {
-        return;
-    }
-    if (instance_ && instance_->inputMethodEngine(ic) != this) {
+    if (!isCurrentEngineFor(ic)) {
         return;
     }
     auto *state = ic->propertyFor(&factory_);

@@ -133,7 +133,8 @@ private:
         const char *longText,
         std::function<void()> onActivated);
     void registerStatusActionsOnIc(fcitx::InputContext *ic);
-    void updateActionStates();
+    bool isCurrentEngineFor(fcitx::InputContext *ic) const;
+    void updateActionStates(bool notifyIcs = true);
     void updateIcActions(fcitx::InputContext *ic) const;
     void setOpenCCProfile(OpenCCProfileOption profile);
     void toggleOpenCC();
