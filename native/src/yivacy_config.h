@@ -70,7 +70,6 @@ struct OpenCCProfileOptionAnnotation {
         for (size_t i = 0; i < kOpenCCProfileCount; ++i) {
             config.setValueByPath("EnumI18n/" + std::to_string(i), kOpenCCProfiles[i].label);
         }
-        config.setValueByPath("Tooltip", "候选显示与上屏使用所选字形");
     }
 };
 
@@ -116,7 +115,6 @@ struct InterruptCommitOptionAnnotation {
         for (size_t i = 0; i < kInterruptCommitCount; ++i) {
             config.setValueByPath("EnumI18n/" + std::to_string(i), kInterruptCommitLabels[i]);
         }
-        config.setValueByPath("Tooltip", "输入被中断（失去焦点、切换输入法等）时对预编辑内容的处理");
     }
 };
 
