@@ -175,7 +175,7 @@ FCITX_CONFIGURATION(
     BoolTooltipOption chinesePunctuation{
         this, "ChinesePunctuation", "中文标点", true,
         fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
-        fcitx::ToolTipAnnotation("按 , . ' \" 等键直接上屏 ，。‘’“” 等全角标点（num\\ / time\\ 扩展模式除外）；关闭后保持半角")};
+        fcitx::ToolTipAnnotation("按 , . ' \" 等键直接上屏 ，。‘’“” 等全角标点（uu 扩展模式除外）；关闭后保持半角")};
     OpenCCOption openccProfile{
         this, "OpenCCProfile", "输出字形", OpenCCProfileOption::Unchanged};
 

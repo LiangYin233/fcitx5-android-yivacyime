@@ -17,7 +17,9 @@ extern char *yivacy_user_dict_page(
     const char *db_path,
     uint32_t layer,
     uint64_t offset,
-    uint8_t page_size);
+    uint8_t page_size,
+    uint32_t sort,
+    const char *search);
 extern char *yivacy_user_dict_delete_entry(
     const char *db_path,
     uint32_t layer,
@@ -131,15 +133,26 @@ Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeUserDictPag
     jstring dbPath,
     jint layer,
     jlong offset,
-    jint pageSize) {
+    jint pageSize,
+    jint sort,
+    jstring search) {
     (void)clazz;
-    if (!dbPath || layer < 0 || offset < 0 || pageSize < 0 || pageSize > 255) {
+    if (!dbPath || layer < 0 || offset < 0 || pageSize < 0 || pageSize > 255 ||
+        sort < 0 || sort > 2) {
         return NULL;
     }
     const char *cDb = (*env)->GetStringUTFChars(env, dbPath, NULL);
-    char *outJson = cDb
-        ? yivacy_user_dict_page(cDb, (uint32_t)layer, (uint64_t)offset, (uint8_t)pageSize)
+    const char *cSearch = (cDb && search) ? (*env)->GetStringUTFChars(env, search, NULL) : NULL;
+    char *outJson = (cDb && (!search || cSearch))
+        ? yivacy_user_dict_page(
+              cDb,
+              (uint32_t)layer,
+              (uint64_t)offset,
+              (uint8_t)pageSize,
+              (uint32_t)sort,
+              cSearch)
         : NULL;
+    if (cSearch) (*env)->ReleaseStringUTFChars(env, search, cSearch);
     if (cDb) (*env)->ReleaseStringUTFChars(env, dbPath, cDb);
     return own_json_to_jbyte_array(env, outJson);
 }

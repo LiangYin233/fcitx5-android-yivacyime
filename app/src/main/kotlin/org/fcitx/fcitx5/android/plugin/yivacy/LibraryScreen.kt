@@ -20,9 +20,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -31,13 +33,19 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val GUIDE_SOURCES = listOf(
@@ -82,6 +90,10 @@ internal fun LibraryScreen(
     onClearUserDictionary: () -> Unit,
     onDeleteUserEntry: (UserDictionaryLayer, UserDictionaryEntry) -> Unit,
     onChangeUserPage: (UserDictionaryLayer, Int) -> Unit,
+    userDictSort: UserDictionarySort,
+    userDictSearch: String,
+    onChangeUserDictSort: (UserDictionarySort) -> Unit,
+    onChangeUserDictSearch: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
     val tabs = listOf("词库与模型", "用户词典", "状态与引导")
@@ -150,6 +162,10 @@ internal fun LibraryScreen(
                                 onClearUserDictionary = onClearUserDictionary,
                                 onDeleteUserEntry = onDeleteUserEntry,
                                 onChangeUserPage = onChangeUserPage,
+                                userDictSort = userDictSort,
+                                userDictSearch = userDictSearch,
+                                onChangeUserDictSort = onChangeUserDictSort,
+                                onChangeUserDictSearch = onChangeUserDictSearch,
                             )
                         }
                         else -> {
@@ -293,6 +309,10 @@ private fun UserDictionaryTab(
     onClearUserDictionary: () -> Unit,
     onDeleteUserEntry: (UserDictionaryLayer, UserDictionaryEntry) -> Unit,
     onChangeUserPage: (UserDictionaryLayer, Int) -> Unit,
+    userDictSort: UserDictionarySort,
+    userDictSearch: String,
+    onChangeUserDictSort: (UserDictionarySort) -> Unit,
+    onChangeUserDictSearch: (String) -> Unit,
 ) {
     val userState = library?.userDictionary
     if (library?.authorized == false) {
@@ -331,14 +351,54 @@ private fun UserDictionaryTab(
         }
     }
 
+    SectionCard("查找与排序") {
+        SupportingText("搜索会同时筛选下方两层词条，匹配拼音或文字；排序决定每层的展示顺序。")
+        var query by rememberSaveable { mutableStateOf(userDictSearch) }
+        LaunchedEffect(query) {
+            if (query != userDictSearch) {
+                delay(250)
+                onChangeUserDictSearch(query)
+            }
+        }
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            placeholder = { Text("搜索拼音或词条") },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    TextButton(onClick = { query = "" }) { Text("清除") }
+                }
+            },
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            UserDictionarySort.entries.forEach { option ->
+                FilterChip(
+                    selected = option == userDictSort,
+                    onClick = { onChangeUserDictSort(option) },
+                    label = { Text(option.label) },
+                )
+            }
+        }
+    }
+
     if (userState != null) {
+        val trimmedSearch = userDictSearch.trim()
+        val searchEmptyText =
+            if (trimmedSearch.isEmpty()) null else "没有匹配「$trimmedSearch」的词条"
         UserDictionaryLayerCard(
             page = userState.permanentPage,
+            emptyText = searchEmptyText ?: userState.permanentPage.layer.emptyText,
             onDeleteEntry = { entry -> onDeleteUserEntry(UserDictionaryLayer.Permanent, entry) },
             onChangePage = { page -> onChangeUserPage(UserDictionaryLayer.Permanent, page) },
         )
         UserDictionaryLayerCard(
             page = userState.frequencyPage,
+            emptyText = searchEmptyText ?: userState.frequencyPage.layer.emptyText,
             onDeleteEntry = { entry -> onDeleteUserEntry(UserDictionaryLayer.Frequency, entry) },
             onChangePage = { page -> onChangeUserPage(UserDictionaryLayer.Frequency, page) },
         )
@@ -352,6 +412,7 @@ private fun UserDictionaryTab(
 @Composable
 private fun UserDictionaryLayerCard(
     page: UserDictionaryPageData,
+    emptyText: String,
     onDeleteEntry: (UserDictionaryEntry) -> Unit,
     onChangePage: (Int) -> Unit,
 ) {
@@ -375,7 +436,7 @@ private fun UserDictionaryLayerCard(
         }
         HorizontalDivider()
         if (page.entries.isEmpty()) {
-            SupportingText(page.layer.emptyText)
+            SupportingText(emptyText)
         } else {
             page.entries.forEachIndexed { idx, entry ->
                 Row(

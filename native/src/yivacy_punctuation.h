@@ -42,7 +42,7 @@ struct PunctuationEntry {
 ///
 /// Shifted keys are listed twice: once as base symbol + Shift, and once as the
 /// shifted keysym, because layouts normalise them either way. `\` is absent on
-/// purpose: it stays an input-code character so `num\` / `time\` still open.
+/// purpose: it stays an input-code character.
 inline constexpr PunctuationEntry kChinesePunctuation[] = {
     {punct::kComma, false, "，"},
     {punct::kComma, true, "《"},

@@ -63,12 +63,15 @@ SnapshotPtr captureSessionSnapshot(YivacySession *session,
     return snap;
 }
 
-bool startsWithModePrefix(const char *preedit) {
+// True when the preedit has entered the engine's `uu` extension namespace,
+// where digits are query input instead of candidate selection keys.
+bool startsWithExtensionPrefix(const char *preedit) {
     if (!preedit) {
         return false;
     }
     const std::string_view sv(preedit);
-    return sv.rfind("num\\", 0) == 0 || sv.rfind("time\\", 0) == 0;
+    return sv.size() >= 2 && (sv[0] == 'u' || sv[0] == 'U') &&
+           (sv[1] == 'u' || sv[1] == 'U');
 }
 
 bool isComposingInputChar(uint32_t cp) {
@@ -104,7 +107,7 @@ void commitComposition(YivacySession *session, YivacyState *state) {
 bool handleCandidateListKey(fcitx::InputContext *ic,
                             const fcitx::Key &key,
                             const std::shared_ptr<fcitx::CandidateList> &candidateList,
-                            bool inDigitMode) {
+                            bool inExtensionMode) {
     if (!candidateList || candidateList->empty()) {
         return false;
     }
@@ -122,7 +125,7 @@ bool handleCandidateListKey(fcitx::InputContext *ic,
         }
         return true;
     }
-    if (!inDigitMode && key.isDigit()) {
+    if (!inExtensionMode && key.isDigit()) {
         const int idx = key.digitSelection();
         if (idx >= 0 && idx < candidateList->size()) {
             candidateList->candidate(idx).select(ic);
@@ -1180,7 +1183,7 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
 
     const bool composing = curView->status != YIVACY_SNAPSHOT_STATUS_IDLE;
     const auto candidateList = ic->inputPanel().candidateList();
-    const bool inDigitMode = startsWithModePrefix(curView->preedit);
+    const bool inExtensionMode = startsWithExtensionPrefix(curView->preedit);
 
     if (composing) {
         if (key.check(FcitxKey_Escape)) {
@@ -1263,7 +1266,7 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
             keyEvent.filterAndAccept();
             return;
         }
-        if (handleCandidateListKey(ic, key, candidateList, inDigitMode)) {
+        if (handleCandidateListKey(ic, key, candidateList, inExtensionMode)) {
             keyEvent.filterAndAccept();
             return;
         }
@@ -1271,9 +1274,9 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
 
     const uint32_t cp = fcitx::Key::keySymToUnicode(key.sym());
 
-    // Outside num\ / time\ no symbol enters the input code: the composition is
-    // committed first, then the symbol goes straight to the client.
-    if (!inDigitMode && *config_.chinesePunctuation) {
+    // Outside uu extension modes no symbol enters the input code: the composition
+    // is committed first, then the symbol goes straight to the client.
+    if (!inExtensionMode && *config_.chinesePunctuation) {
         const QuoteKind quote = quoteKind(key.sym());
         // While composing, the apostrophe stays the pinyin syllable separator.
         if (quote == QuoteKind::Double || (quote == QuoteKind::Single && !composing)) {

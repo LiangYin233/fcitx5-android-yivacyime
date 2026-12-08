@@ -31,6 +31,11 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
     private var permanentPageIndex by mutableIntStateOf(0)
     private var frequencyPageIndex by mutableIntStateOf(0)
 
+    var userDictSort by mutableStateOf(UserDictionarySort.Alphabetical)
+        private set
+    var userDictSearch by mutableStateOf("")
+        private set
+
     fun refresh(showToastOnDone: Boolean = false) {
         if (progress != null) return
         viewModelScope.launch {
@@ -40,6 +45,8 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
                         pullRemoteUserDb = true,
                         permanentPageIndex = permanentPageIndex,
                         frequencyPageIndex = frequencyPageIndex,
+                        userDictSort = userDictSort,
+                        userDictSearch = userDictSearch,
                     )
                 }
                 applySnapshot(state)
@@ -59,6 +66,29 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
             UserDictionaryLayer.Permanent -> permanentPageIndex = clamped
             UserDictionaryLayer.Frequency -> frequencyPageIndex = clamped
         }
+        reloadUserDictionary("切换${layer.title}分页失败")
+    }
+
+    fun setUserDictionarySort(sort: UserDictionarySort) {
+        if (progress != null || sort == userDictSort) return
+        userDictSort = sort
+        resetUserDictionaryPages()
+        reloadUserDictionary("筛选用户词典失败")
+    }
+
+    fun setUserDictionarySearch(search: String) {
+        if (progress != null || search == userDictSearch) return
+        userDictSearch = search
+        resetUserDictionaryPages()
+        reloadUserDictionary("筛选用户词典失败")
+    }
+
+    private fun resetUserDictionaryPages() {
+        permanentPageIndex = 0
+        frequencyPageIndex = 0
+    }
+
+    private fun reloadUserDictionary(failureTitle: String) {
         viewModelScope.launch {
             try {
                 val state = withStorage {
@@ -66,11 +96,13 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
                         pullRemoteUserDb = false,
                         permanentPageIndex = permanentPageIndex,
                         frequencyPageIndex = frequencyPageIndex,
+                        userDictSort = userDictSort,
+                        userDictSearch = userDictSearch,
                     )
                 }
                 applySnapshot(state)
             } catch (error: Throwable) {
-                showFailure("切换${layer.title}分页失败", error)
+                showFailure(failureTitle, error)
             }
         }
     }
@@ -172,6 +204,8 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
                             pullRemoteUserDb = pullRemoteUserDb,
                             permanentPageIndex = permanentPageIndex,
                             frequencyPageIndex = frequencyPageIndex,
+                            userDictSort = userDictSort,
+                            userDictSearch = userDictSearch,
                         )
                     } catch (error: Throwable) {
                         val refreshError = failureNotice("读取词库与模型状态失败", error)

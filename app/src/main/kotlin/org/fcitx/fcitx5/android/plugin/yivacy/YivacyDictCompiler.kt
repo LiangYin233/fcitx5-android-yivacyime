@@ -21,8 +21,15 @@ internal object YivacyDictCompiler {
     fun userDictCounts(dbFile: File): String =
         nativeUserDictCounts(dbFile.absolutePath).utf8OrError("读取用户词典计数未返回结果")
 
-    fun userDictPage(dbFile: File, layer: Int, offset: Long, pageSize: Int): String =
-        nativeUserDictPage(dbFile.absolutePath, layer, offset, pageSize)
+    fun userDictPage(
+        dbFile: File,
+        layer: Int,
+        offset: Long,
+        pageSize: Int,
+        sort: Int,
+        search: String,
+    ): String =
+        nativeUserDictPage(dbFile.absolutePath, layer, offset, pageSize, sort, search)
             .utf8OrError("读取用户词典分页未返回结果")
 
     fun userDictDeleteEntry(dbFile: File, layer: Int, code: String, text: String): String =
@@ -70,6 +77,8 @@ internal object YivacyDictCompiler {
         layer: Int,
         offset: Long,
         pageSize: Int,
+        sort: Int,
+        search: String,
     ): ByteArray?
 
     @JvmStatic

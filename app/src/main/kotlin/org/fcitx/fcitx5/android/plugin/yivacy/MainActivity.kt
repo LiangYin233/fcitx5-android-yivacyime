@@ -160,6 +160,10 @@ class MainActivity : ComponentActivity() {
                 ) { model.deleteUserEntry(layer, entry.code, entry.text) }
             },
             onChangeUserPage = model::setUserDictionaryPage,
+            userDictSort = model.userDictSort,
+            userDictSearch = model.userDictSearch,
+            onChangeUserDictSort = model::setUserDictionarySort,
+            onChangeUserDictSearch = model::setUserDictionarySearch,
             onOpenUrl = ::openUrl,
         )
         LibraryDialogs(

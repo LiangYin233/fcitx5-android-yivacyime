@@ -293,14 +293,14 @@ int testFuzzyAndOpenCCAndExtensions(const std::string &dictPath) {
                 yivacy_snapshot_view(snap.get())->candidate_count > 0);
         REQUIRE(yivacy_session_reset(session.get(), nullptr) == YIVACY_OK);
 
-        // num\ mode: num\yibai -> 壹佰
-        REQUIRE(yivacy_session_edit_insert_text(session.get(), "num\\yibai", nullptr) == YIVACY_OK);
+        // uu extension mode: uuszyibai -> 壹佰
+        REQUIRE(yivacy_session_edit_insert_text(session.get(), "uuszyibai", nullptr) == YIVACY_OK);
         snap = refreshSync(session.get());
         REQUIRE(snapshotHasCandidateText(snap.get(), "壹佰"));
         REQUIRE(yivacy_session_reset(session.get(), nullptr) == YIVACY_OK);
 
-        // time\ mode using thread-safe yivacySystemClock
-        REQUIRE(yivacy_session_edit_insert_text(session.get(), "time\\", nullptr) == YIVACY_OK);
+        // uu time mode using thread-safe yivacySystemClock
+        REQUIRE(yivacy_session_edit_insert_text(session.get(), "uusj", nullptr) == YIVACY_OK);
         snap = refreshSync(session.get());
         REQUIRE(snapshotHasCandidateSubstring(snap.get(), "202") ||
                 snapshotHasCandidateSubstring(snap.get(), ":"));
@@ -510,7 +510,8 @@ int testLearningStorePersistenceAndMaintenance(const std::string &dictPath) {
 
         YivacyBuffer *rawList = nullptr;
         REQUIRE(yivacy_learning_store_list_entries(
-                    store.get(), YIVACY_USER_CLEAR_FREQUENCY, 0, 20, &rawList) == YIVACY_OK);
+                    store.get(), YIVACY_USER_CLEAR_FREQUENCY, 0, 20,
+                    YIVACY_USER_SORT_ALPHABETICAL, nullptr, &rawList) == YIVACY_OK);
         std::string listJson;
         REQUIRE(readBufferString(rawList, &listJson));
         REQUIRE(listJson.find("nihao") != std::string::npos);
@@ -519,8 +520,8 @@ int testLearningStorePersistenceAndMaintenance(const std::string &dictPath) {
                     store.get(), YIVACY_USER_CLEAR_ALL, "nihao", "你好") == YIVACY_OK);
         YivacyBuffer *rawListAfterDelete = nullptr;
         REQUIRE(yivacy_learning_store_list_entries(
-                    store.get(), YIVACY_USER_CLEAR_FREQUENCY, 0, 20, &rawListAfterDelete) ==
-                YIVACY_OK);
+                    store.get(), YIVACY_USER_CLEAR_FREQUENCY, 0, 20,
+                    YIVACY_USER_SORT_ALPHABETICAL, nullptr, &rawListAfterDelete) == YIVACY_OK);
         std::string afterJson;
         REQUIRE(readBufferString(rawListAfterDelete, &afterJson));
         REQUIRE(afterJson.find("\"nihao\"") == std::string::npos);
@@ -656,9 +657,9 @@ int testPreeditCursorDeltaAndMoveCursor(const std::string &dictPath) {
         REQUIRE(yivacy_snapshot_view(clamped.get())->cursor_utf8_bytes == lockedBytes);
     }
 
-    // Extension mode ("num\\yibai"): clicking inside "num\\" clamps to after backslash.
+    // Extension mode ("uuszyibai"): clicking inside the "uusz" prefix clamps to after it.
     REQUIRE(yivacy_session_reset(session.get(), nullptr) == YIVACY_OK);
-    REQUIRE(yivacy_session_edit_insert_text(session.get(), "num\\yibai", nullptr) == YIVACY_OK);
+    REQUIRE(yivacy_session_edit_insert_text(session.get(), "uuszyibai", nullptr) == YIVACY_OK);
     {
         YivacySnapshot *extRaw = nullptr;
         REQUIRE(yivacy_session_snapshot(session.get(), &extRaw) == YIVACY_OK);
@@ -691,7 +692,7 @@ int testPunctuationMapping() {
     REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kBracketLeft, false), "【") == 0);
     REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kBracketRight, false), "】") == 0);
 
-    // Extension entry and the pinyin separator stay input-code characters.
+    // Backslash and hyphen stay input-code characters instead of punctuation.
     REQUIRE(chinesePunctuation(yivacy::punct::kBackslash, false) == nullptr);
     REQUIRE(chinesePunctuation(yivacy::punct::kMinus, false) == nullptr);
 

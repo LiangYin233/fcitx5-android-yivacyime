@@ -14,7 +14,9 @@ use yivacy_rime_import::{
     BuildOptions, DiagnosticSeverity, DictionarySourceInput,
 };
 use yivacy_rules::UserDictionaryTransferRow;
-use yivacy_user::{LearningStore, UserDictionaryClearScope, UserDictionaryLayer};
+use yivacy_user::{
+    LearningStore, UserDictionaryClearScope, UserDictionaryLayer, UserDictionarySort,
+};
 
 // Large Rime dictionaries allocate millions of small objects during compilation.
 #[cfg(target_os = "android")]
@@ -62,6 +64,15 @@ unsafe fn read_required_str(ptr: *const c_char) -> Result<String, &'static str> 
         .map_err(|_| "字符串不是有效的 UTF-8 编码")
 }
 
+unsafe fn read_optional_str(ptr: *const c_char) -> Result<String, &'static str> {
+    if ptr.is_null() {
+        Ok(String::new())
+    } else {
+        // SAFETY: `ptr` is non-null and the caller supplies a readable string.
+        unsafe { read_required_str(ptr) }
+    }
+}
+
 fn json_to_cstring(value: Value) -> *mut c_char {
     // JSON escaping guarantees that any NUL in a value is encoded as an escape sequence.
     CString::new(value.to_string()).map_or(std::ptr::null_mut(), CString::into_raw)
@@ -97,6 +108,15 @@ fn parse_clear_scope(scope: u32) -> Result<UserDictionaryClearScope, Value> {
         1 => Ok(UserDictionaryClearScope::Permanent),
         2 => Ok(UserDictionaryClearScope::All),
         _ => Err(error_json("无效的清空范围")),
+    }
+}
+
+fn parse_sort(sort: u32) -> Result<UserDictionarySort, Value> {
+    match sort {
+        0 => Ok(UserDictionarySort::Frequency),
+        1 => Ok(UserDictionarySort::Insertion),
+        2 => Ok(UserDictionarySort::Alphabetical),
+        _ => Err(error_json("无效的用户词典排序方式")),
     }
 }
 
@@ -360,10 +380,22 @@ fn user_dict_counts_impl(db_path: &Path) -> Result<Value, Value> {
     }
     let store = open_user_store(db_path)?;
     let permanent = store
-        .dictionary_page(UserDictionaryLayer::Permanent, 0, 0)
+        .dictionary_page(
+            UserDictionaryLayer::Permanent,
+            0,
+            0,
+            UserDictionarySort::Alphabetical,
+            String::new(),
+        )
         .map_err(|err| error_json(format!("读取用户词典计数失败（{:?}）", err.code())))?;
     let frequency = store
-        .dictionary_page(UserDictionaryLayer::Frequency, 0, 0)
+        .dictionary_page(
+            UserDictionaryLayer::Frequency,
+            0,
+            0,
+            UserDictionarySort::Alphabetical,
+            String::new(),
+        )
         .map_err(|err| error_json(format!("读取调频词典计数失败（{:?}）", err.code())))?;
     Ok(json!({
         "ok": true,
@@ -377,13 +409,15 @@ fn user_dict_page_impl(
     layer: UserDictionaryLayer,
     offset: u64,
     page_size: u8,
+    sort: UserDictionarySort,
+    search: &str,
 ) -> Result<Value, Value> {
     if !db_path.is_file() {
         return Ok(json!({"ok": true, "total_count": 0, "entries": []}));
     }
     let store = open_user_store(db_path)?;
     let page = store
-        .dictionary_page(layer, offset, page_size)
+        .dictionary_page(layer, offset, page_size, sort, search.to_owned())
         .map_err(|err| error_json(format!("读取用户词典分页失败（{:?}）", err.code())))?;
     Ok(json!({
         "ok": true,
@@ -518,19 +552,24 @@ pub unsafe extern "C" fn yivacy_user_dict_counts(db_path: *const c_char) -> *mut
 }
 
 /// # Safety
-/// `db_path` must be a readable NUL-terminated UTF-8 path.
+/// `db_path` must be a readable NUL-terminated UTF-8 path; `search` may be null
+/// or a NUL-terminated UTF-8 string.
 #[no_mangle]
 pub unsafe extern "C" fn yivacy_user_dict_page(
     db_path: *const c_char,
     layer: u32,
     offset: u64,
     page_size: u8,
+    sort: u32,
+    search: *const c_char,
 ) -> *mut c_char {
     run_json_op("读取用户词典分页发生异常", || {
-        // SAFETY: Caller supplies NUL-terminated UTF-8 string.
+        // SAFETY: Caller supplies NUL-terminated UTF-8 strings.
         let path = unsafe { read_required_path(db_path) }.map_err(error_json)?;
+        let search = unsafe { read_optional_str(search) }.map_err(error_json)?;
         let layer = parse_layer(layer)?;
-        user_dict_page_impl(&path, layer, offset, page_size)
+        let sort = parse_sort(sort)?;
+        user_dict_page_impl(&path, layer, offset, page_size, sort, &search)
     })
 }
 
@@ -828,11 +867,22 @@ mod tests {
         assert_eq!(counts["permanent_count"], 1);
         assert_eq!(counts["frequency_count"], 1);
 
-        let perm_page =
-            user_dict_page_impl(&db_path, UserDictionaryLayer::Permanent, 0, 8).unwrap();
+        let page = |sort: UserDictionarySort, search: &str| {
+            user_dict_page_impl(&db_path, UserDictionaryLayer::Permanent, 0, 8, sort, search)
+                .unwrap()
+        };
+        let perm_page = page(UserDictionarySort::Alphabetical, "");
         assert_eq!(perm_page["total_count"], 1);
         assert_eq!(perm_page["entries"][0]["text"], "自造词");
         assert_eq!(perm_page["entries"][0]["code"], "zizaoci");
+
+        let filtered = page(UserDictionarySort::Frequency, "zao");
+        assert_eq!(filtered["total_count"], 1);
+        assert_eq!(filtered["entries"][0]["text"], "自造词");
+
+        let unmatched = page(UserDictionarySort::Insertion, "meiyou");
+        assert_eq!(unmatched["total_count"], 0);
+        assert_eq!(unmatched["entries"].as_array().map(Vec::len), Some(0));
 
         let export_yaml = root.join("exported.dict.yaml");
         let export_res = user_dict_export_yaml_impl(&db_path, &export_yaml).unwrap();

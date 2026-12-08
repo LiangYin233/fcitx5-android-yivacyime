@@ -34,6 +34,12 @@ internal enum class UserDictionaryClearScope(val wireId: Int, val label: String)
     Frequency(0, "仅智能调频记忆"),
 }
 
+internal enum class UserDictionarySort(val wireId: Int, val label: String) {
+    Frequency(0, "按使用次数"),
+    Insertion(1, "按录入顺序"),
+    Alphabetical(2, "按拼音排序"),
+}
+
 internal data class DictionaryEntry(val fileName: String, val name: String, val rows: Long, val bytes: Long)
 internal data class OctagramModel(val name: String, val bytes: Long)
 
@@ -94,6 +100,8 @@ internal class LibraryRepository(private val context: Context) {
         pullRemoteUserDb: Boolean,
         permanentPageIndex: Int,
         frequencyPageIndex: Int,
+        userDictSort: UserDictionarySort,
+        userDictSearch: String,
     ): LibraryState {
         val manifest = readManifest()
         val entries = manifest?.optJSONArray("files").objects().associateBy { it.optString("file") }
@@ -119,7 +127,12 @@ internal class LibraryRepository(private val context: Context) {
         if (pullRemoteUserDb) {
             refreshUserCacheFromSource()
         }
-        val userDictionary = queryUserCacheState(permanentPageIndex, frequencyPageIndex)
+        val userDictionary = queryUserCacheState(
+            permanentPageIndex,
+            frequencyPageIndex,
+            userDictSort,
+            userDictSearch,
+        )
         return LibraryState(
             dictionaries = dictionaries,
             directBin = directBin,
@@ -188,6 +201,8 @@ internal class LibraryRepository(private val context: Context) {
     private fun queryUserCacheState(
         permanentPageIndex: Int,
         frequencyPageIndex: Int,
+        sort: UserDictionarySort,
+        search: String,
     ): UserDictionaryState {
         if (!userCacheDb.isFile) {
             return UserDictionaryState(
@@ -200,11 +215,23 @@ internal class LibraryRepository(private val context: Context) {
         val counts = requireOkJson(YivacyDictCompiler.userDictCounts(userCacheDb), "读取用户词典计数失败")
         val permanentCount = counts.optLong("permanent_count", 0L)
         val frequencyCount = counts.optLong("frequency_count", 0L)
-        val permanentPage = readLayerPage(UserDictionaryLayer.Permanent, permanentPageIndex, permanentCount)
-        val frequencyPage = readLayerPage(UserDictionaryLayer.Frequency, frequencyPageIndex, frequencyCount)
+        val permanentPage = readLayerPage(
+            UserDictionaryLayer.Permanent,
+            permanentPageIndex,
+            permanentCount,
+            sort,
+            search,
+        )
+        val frequencyPage = readLayerPage(
+            UserDictionaryLayer.Frequency,
+            frequencyPageIndex,
+            frequencyCount,
+            sort,
+            search,
+        )
         return UserDictionaryState(
-            permanentCount = permanentPage.totalCount,
-            frequencyCount = frequencyPage.totalCount,
+            permanentCount = permanentCount,
+            frequencyCount = frequencyCount,
             permanentPage = permanentPage,
             frequencyPage = frequencyPage,
         )
@@ -214,12 +241,21 @@ internal class LibraryRepository(private val context: Context) {
         layer: UserDictionaryLayer,
         requestedPage: Int,
         knownCount: Long,
+        sort: UserDictionarySort,
+        search: String,
     ): UserDictionaryPageData {
         val pageCount = if (knownCount <= 0) 0 else ((knownCount - 1) / USER_DICT_PAGE_SIZE + 1).toInt()
         val effectivePage = if (pageCount == 0) 0 else requestedPage.coerceIn(0, pageCount - 1)
         val offset = effectivePage.toLong() * USER_DICT_PAGE_SIZE
         val json = requireOkJson(
-            YivacyDictCompiler.userDictPage(userCacheDb, layer.wireId, offset, USER_DICT_PAGE_SIZE),
+            YivacyDictCompiler.userDictPage(
+                userCacheDb,
+                layer.wireId,
+                offset,
+                USER_DICT_PAGE_SIZE,
+                sort.wireId,
+                search,
+            ),
             "读取${layer.title}失败",
         )
         val entries = json.optJSONArray("entries").objects().map { obj ->

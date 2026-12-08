@@ -20,7 +20,7 @@ Unless explicitly requested, do not add compatibility layers, legacy or migratio
 
 ### Submodule and native boundaries
 
-- `third_party/yivacy-ime` is a pinned upstream Git submodule (`ENGINE` + `yivacy-ffi` C ABI `v1`). Do not edit files inside `third_party/yivacy-ime` from this repository; update the submodule pointer only when explicitly requested.
+- `third_party/yivacy-ime` is a pinned upstream Git submodule (`ENGINE` + `yivacy-ffi` C ABI `v2`). Do not edit files inside `third_party/yivacy-ime` from this repository; update the submodule pointer only when explicitly requested.
 - Keep plugin-specific code under `native/` (C++20 addon `libyivacy.so`, pure-C JNI bridge `libyivacy_dict_jni.so`, and standalone Rust crate `native/dict_compiler`) and `app/` (Android plugin module; Kotlin + Jetpack Compose UI).
 - Keep `libyivacy_dict_jni.so` pure C (`LINKER_LANGUAGE C`) with no dependency on `libc++_shared.so` or `libFcitx5*`.
 - `libyivacy.so` links `Fcitx5::Core` dynamically and relies on the host `fcitx5-android` app to provide `libFcitx5Core.so`, `libFcitx5Config.so`, `libFcitx5Utils.so`, and `libc++_shared.so`; keep those excluded in `app/build.gradle.kts` (`packaging.jniLibs.excludes`).
