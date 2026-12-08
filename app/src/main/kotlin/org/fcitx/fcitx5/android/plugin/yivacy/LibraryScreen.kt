@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -29,16 +31,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 
 private val GUIDE_SOURCES = listOf(
     GuideSource(
@@ -84,8 +84,9 @@ internal fun LibraryScreen(
     onChangeUserPage: (UserDictionaryLayer, Int) -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val tabs = listOf("词库与模型", "用户词典", "状态与引导")
+    val pagerState = rememberPagerState(pageCount = { tabs.size })
+    val scope = rememberCoroutineScope()
 
     Scaffold(
         topBar = {
@@ -103,11 +104,11 @@ internal fun LibraryScreen(
                         }
                     },
                 )
-                PrimaryTabRow(selectedTabIndex = selectedTab) {
+                PrimaryTabRow(selectedTabIndex = pagerState.currentPage) {
                     tabs.forEachIndexed { index, label ->
                         Tab(
-                            selected = selectedTab == index,
-                            onClick = { selectedTab = index },
+                            selected = pagerState.currentPage == index,
+                            onClick = { scope.launch { pagerState.animateScrollToPage(index) } },
                             text = { Text(label) },
                         )
                     }
@@ -115,47 +116,52 @@ internal fun LibraryScreen(
             }
         },
     ) { insets ->
-        Box(
+        HorizontalPager(
+            state = pagerState,
             modifier = Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            Column(
-                modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) { page ->
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.TopCenter,
             ) {
-                when (selectedTab) {
-                    0 -> {
-                        SyncCard(library, onAuthorize, onOpenFcitx)
-                        DictionaryCard(
-                            library, onImportDictionary, onRebuild, onExportDictionary,
-                            onClearDictionaries, onRemoveDictionary,
-                        )
-                        OctagramCard(library?.octagram, onImportOctagram, onExportOctagram, onRemoveOctagram)
-                    }
-                    1 -> {
-                        UserDictionaryTab(
-                            library = library,
-                            onAuthorize = onAuthorize,
-                            onImportUserDictionary = onImportUserDictionary,
-                            onExportUserDictionary = onExportUserDictionary,
-                            onExportUserData = onExportUserData,
-                            onImportUserData = onImportUserData,
-                            onClearUserDictionary = onClearUserDictionary,
-                            onDeleteUserEntry = onDeleteUserEntry,
-                            onChangeUserPage = onChangeUserPage,
-                        )
-                    }
-                    else -> {
-                        StatusAndGuideTab(
-                            library = library,
-                            onAuthorize = onAuthorize,
-                            onOpenFcitx = onOpenFcitx,
-                            onRefresh = onRefresh,
-                            onOpenUrl = onOpenUrl,
-                            onGoToUserDict = { selectedTab = 1 },
-                        )
+                Column(
+                    modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    when (page) {
+                        0 -> {
+                            SyncCard(library, onAuthorize, onOpenFcitx)
+                            DictionaryCard(
+                                library, onImportDictionary, onRebuild, onExportDictionary,
+                                onClearDictionaries, onRemoveDictionary,
+                            )
+                            OctagramCard(library?.octagram, onImportOctagram, onExportOctagram, onRemoveOctagram)
+                        }
+                        1 -> {
+                            UserDictionaryTab(
+                                library = library,
+                                onAuthorize = onAuthorize,
+                                onImportUserDictionary = onImportUserDictionary,
+                                onExportUserDictionary = onExportUserDictionary,
+                                onExportUserData = onExportUserData,
+                                onImportUserData = onImportUserData,
+                                onClearUserDictionary = onClearUserDictionary,
+                                onDeleteUserEntry = onDeleteUserEntry,
+                                onChangeUserPage = onChangeUserPage,
+                            )
+                        }
+                        else -> {
+                            StatusAndGuideTab(
+                                library = library,
+                                onAuthorize = onAuthorize,
+                                onOpenFcitx = onOpenFcitx,
+                                onRefresh = onRefresh,
+                                onOpenUrl = onOpenUrl,
+                                onGoToUserDict = { scope.launch { pagerState.animateScrollToPage(1) } },
+                            )
+                        }
                     }
                 }
             }
@@ -181,7 +187,9 @@ private fun SyncCard(library: LibraryState?, onAuthorize: () -> Unit, onOpenFcit
                 style = MaterialTheme.typography.bodyMedium,
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onAuthorize) { Text("授权 Fcitx5 数据目录") }
+                if (library?.authorized != true) {
+                    Button(onClick = onAuthorize) { Text("授权 Fcitx5 数据目录") }
+                }
                 OutlinedButton(onClick = onOpenFcitx) { Text("打开 Fcitx5") }
             }
         }
@@ -210,10 +218,7 @@ private fun DictionaryCard(
     val dictionaries = library?.dictionaries.orEmpty()
     val compiled = library?.hasCompiledBin == true
     SectionCard("词库文件") {
-        SupportingText(
-            "可多选 .dict.yaml 文件自动合并编译，或单选预编译的 .bin 文件。合并时，同码同词取最大权重。",
-        )
-        Button(onClick = onImport) { Text("导入词库（支持多选）") }
+        Button(onClick = onImport) { Text("导入词库") }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onRebuild, enabled = dictionaries.isNotEmpty()) { Text("重新生成") }
             OutlinedButton(onClick = onExport, enabled = compiled) { Text("导出词库") }
@@ -342,10 +347,6 @@ private fun UserDictionaryTab(
             SupportingText("正在读取用户词典…")
         }
     }
-
-    SectionCard("数据仅保存在本机") {
-        SupportingText("词条存储在本机引擎数据库中；未提交的预编辑文本不会进入用户词典或日志。修改同步后切回输入框即可生效。")
-    }
 }
 
 @Composable
@@ -358,10 +359,9 @@ private fun UserDictionaryLayerCard(
     SectionCard(page.layer.title) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SupportingText("${page.layer.frequencyHeader}与编码来自本机学习库")
             Surface(
                 shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.secondaryContainer,
@@ -455,7 +455,9 @@ private fun StatusAndGuideTab(
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onRefresh) { Text("刷新状态") }
-            OutlinedButton(onClick = onAuthorize) { Text("目录授权") }
+            if (library?.authorized != true) {
+                OutlinedButton(onClick = onAuthorize) { Text("目录授权") }
+            }
             OutlinedButton(onClick = onOpenFcitx) { Text("打开 Fcitx5") }
         }
     }
