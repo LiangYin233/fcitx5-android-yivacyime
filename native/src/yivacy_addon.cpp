@@ -1,5 +1,7 @@
 #include "yivacy_addon.h"
 
+#include "yivacy_punctuation.h"
+
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -86,6 +88,16 @@ bool isComposingInputChar(uint32_t cp) {
         return true;
     default:
         return false;
+    }
+}
+
+// Commits the default candidate and clears the preedit, without scheduling an
+// off-thread candidate query: the composition is over.
+void commitComposition(YivacySession *session, YivacyState *state) {
+    YivacySnapshot *raw = nullptr;
+    if (yivacy_session_commit(session, &raw) == YIVACY_OK && raw) {
+        SnapshotPtr snap(raw);
+        state->renderSnapshot(snap.get(), true);
     }
 }
 
@@ -741,6 +753,19 @@ void YivacyAddon::initStatusActions() {
         uiManager, "yivacy-symbol", "符号联想", "完整词条匹配时显示符号候选",
         [this]() { toggleSymbol(); });
 
+    // fcitx5-android resolves keyboard key labels by looking for a status action
+    // named "punctuation"; the mapping itself comes from the punctuation addon
+    // that ships with the host app.
+    punctuationAction_ = registerToggleAction(
+        uiManager, "punctuation", "，", "中文标点",
+        [this]() { toggleChinesePunctuation(); });
+    if (punctuationAction_->id() == 0) {
+        // The official punctuation addon already owns this name, so the host
+        // keeps reading its mapping and we only keep our own conversion.
+        FCITX_INFO() << "punctuation action name is taken, key labels stay with the addon";
+        punctuationAction_.reset();
+    }
+
     updateActionStates(false);
 }
 
@@ -757,6 +782,9 @@ void YivacyAddon::registerStatusActionsOnIc(fcitx::InputContext *ic) {
     }
     if (symbolAction_) {
         statusArea.addAction(fcitx::StatusGroup::InputMethod, symbolAction_.get());
+    }
+    if (punctuationAction_) {
+        statusArea.addAction(fcitx::StatusGroup::InputMethod, punctuationAction_.get());
     }
 }
 
@@ -786,6 +814,9 @@ void YivacyAddon::updateIcActions(fcitx::InputContext *ic) const {
     if (symbolAction_) {
         symbolAction_->update(ic);
     }
+    if (punctuationAction_) {
+        punctuationAction_->update(ic);
+    }
     if (isCurrentEngineFor(ic)) {
         ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
     }
@@ -813,6 +844,12 @@ void YivacyAddon::updateActionStates(bool notifyIcs) {
     }
     if (symbolAction_) {
         symbolAction_->setChecked(*config_.symbolEnabled);
+    }
+    if (punctuationAction_) {
+        const bool punctuationOn = *config_.chinesePunctuation;
+        punctuationAction_->setChecked(punctuationOn);
+        punctuationAction_->setIcon(punctuationOn ? "fcitx-punc-active"
+                                                 : "fcitx-punc-inactive");
     }
     if (!notifyIcs || !instance_) {
         return;
@@ -853,6 +890,13 @@ void YivacyAddon::toggleEmoji() {
 void YivacyAddon::toggleSymbol() {
     config_.symbolEnabled.setValue(!*config_.symbolEnabled);
     saveConfigAndReopen();
+}
+
+void YivacyAddon::toggleChinesePunctuation() {
+    // Purely input-layer behaviour, so no engine reopen and no session teardown.
+    config_.chinesePunctuation.setValue(!*config_.chinesePunctuation);
+    fcitx::safeSaveAsIni(config_, "conf/yivacy.conf");
+    updateActionStates();
 }
 
 void YivacyAddon::setConfig(const fcitx::RawConfig &raw) {
@@ -1226,6 +1270,38 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
     }
 
     const uint32_t cp = fcitx::Key::keySymToUnicode(key.sym());
+
+    // Outside num\ / time\ no symbol enters the input code: the composition is
+    // committed first, then the symbol goes straight to the client.
+    if (!inDigitMode && *config_.chinesePunctuation) {
+        const QuoteKind quote = quoteKind(key.sym());
+        // While composing, the apostrophe stays the pinyin syllable separator.
+        if (quote == QuoteKind::Double || (quote == QuoteKind::Single && !composing)) {
+            if (composing) {
+                commitComposition(session, state);
+            }
+            ic->commitString(
+                quotePunctuation(quote, state->takeQuoteClosing(quote == QuoteKind::Single)));
+            keyEvent.filterAndAccept();
+            return;
+        }
+        if (const char *punct =
+                chinesePunctuation(key.sym(), key.states().test(fcitx::KeyState::Shift))) {
+            if (composing) {
+                commitComposition(session, state);
+            }
+            ic->commitString(punct);
+            keyEvent.filterAndAccept();
+            return;
+        }
+        if (composing && cp >= 0x20 && cp != 0x7F && !isComposingInputChar(cp)) {
+            // Not part of the Chinese punctuation set: keep the character as the
+            // client sends it, but end the composition so no preedit is left.
+            commitComposition(session, state);
+            return;
+        }
+    }
+
     const bool acceptChar = composing ? isComposingInputChar(cp) : (cp >= 'a' && cp <= 'z');
     if (!acceptChar) {
         return;

@@ -1,8 +1,11 @@
 #include "yivacy_session_core.h"
 
+#include "yivacy_punctuation.h"
+
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <mutex>
@@ -673,9 +676,51 @@ int testPreeditCursorDeltaAndMoveCursor(const std::string &dictPath) {
     return 0;
 }
 
+int testPunctuationMapping() {
+    using yivacy::chinesePunctuation;
+
+    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kComma, false), "，") == 0);
+    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kPeriod, false), "。") == 0);
+    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kComma, true), "《") == 0);
+    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kPeriod, true), "》") == 0);
+    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kLess, false), "《") == 0);
+    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kGreater, false), "》") == 0);
+    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kSemicolon, false), "；") == 0);
+    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kColon, false), "：") == 0);
+    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kQuestion, false), "？") == 0);
+    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kBracketLeft, false), "【") == 0);
+    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kBracketRight, false), "】") == 0);
+
+    // Extension entry and the pinyin separator stay input-code characters.
+    REQUIRE(chinesePunctuation(yivacy::punct::kBackslash, false) == nullptr);
+    REQUIRE(chinesePunctuation(yivacy::punct::kMinus, false) == nullptr);
+
+    // Quotes alternate between opening and closing characters.
+    using yivacy::quoteKind;
+    using yivacy::quotePunctuation;
+    using yivacy::QuoteKind;
+    REQUIRE(quoteKind(yivacy::punct::kApostrophe) == QuoteKind::Single);
+    REQUIRE(quoteKind(yivacy::punct::kQuotedbl) == QuoteKind::Double);
+    REQUIRE(quoteKind(yivacy::punct::kComma) == QuoteKind::None);
+    REQUIRE(std::strcmp(quotePunctuation(QuoteKind::Single, false), "‘") == 0);
+    REQUIRE(std::strcmp(quotePunctuation(QuoteKind::Single, true), "’") == 0);
+    REQUIRE(std::strcmp(quotePunctuation(QuoteKind::Double, false), "“") == 0);
+    REQUIRE(std::strcmp(quotePunctuation(QuoteKind::Double, true), "”") == 0);
+
+    // Letters, digits and space are never punctuation.
+    REQUIRE(chinesePunctuation('a', false) == nullptr);
+    REQUIRE(chinesePunctuation('5', false) == nullptr);
+    REQUIRE(chinesePunctuation(0x20, false) == nullptr);
+
+    return 0;
+}
+
 } // namespace
 
 int main() {
+    if (testPunctuationMapping() != 0) return 1;
+    std::cout << "[PASS] testPunctuationMapping\n";
+
     const std::string dictPath = findDictionaryPath();
     if (dictPath.empty()) {
         std::cerr << "Could not find dictionary.bin for tests (set YIVACY_TEST_DICTIONARY)\n";

@@ -172,6 +172,10 @@ FCITX_CONFIGURATION(
         this, "SymbolEnabled", "符号联想", true,
         fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
         fcitx::ToolTipAnnotation("完整词条匹配时显示符号候选")};
+    BoolTooltipOption chinesePunctuation{
+        this, "ChinesePunctuation", "中文标点", true,
+        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
+        fcitx::ToolTipAnnotation("按 , . ' \" 等键直接上屏 ，。‘’“” 等全角标点（num\\ / time\\ 扩展模式除外）；关闭后保持半角")};
     OpenCCOption openccProfile{
         this, "OpenCCProfile", "输出字形", OpenCCProfileOption::Unchanged};
 

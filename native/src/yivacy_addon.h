@@ -75,6 +75,15 @@ public:
     void renderSnapshot(const YivacySnapshot *snapshot, bool updateCandidates);
     void clearUi();
 
+    /// Returns whether the next quote of `single` should be the closing one,
+    /// then flips the toggle for the opposite quote character.
+    bool takeQuoteClosing(bool single) noexcept {
+        bool &closing = single ? nextSingleQuoteClosing_ : nextDoubleQuoteClosing_;
+        const bool result = closing;
+        closing = !closing;
+        return result;
+    }
+
 private:
     YivacyAddon *addon_;
     fcitx::InputContext *ic_;
@@ -84,6 +93,8 @@ private:
     uint64_t querySeq_ = 0;
     bool composing_ = false;
     bool candidatesCurrent_ = false;
+    bool nextSingleQuoteClosing_ = false;
+    bool nextDoubleQuoteClosing_ = false;
 };
 
 class YivacyAddon final : public fcitx::InputMethodEngineV3 {
@@ -140,6 +151,7 @@ private:
     void toggleOpenCC();
     void toggleEmoji();
     void toggleSymbol();
+    void toggleChinesePunctuation();
     void saveConfigAndReopen();
     void reloadIfDataChanged();
 
@@ -176,6 +188,10 @@ private:
     std::unique_ptr<fcitx::SimpleAction> openccAction_;
     std::unique_ptr<fcitx::SimpleAction> emojiAction_;
     std::unique_ptr<fcitx::SimpleAction> symbolAction_;
+    // Named "punctuation" so fcitx5-android's PunctuationComponent relabels the
+    // keyboard keys from the punctuation addon mapping. Null when the official
+    // punctuation addon already owns that action name.
+    std::unique_ptr<fcitx::SimpleAction> punctuationAction_;
     std::vector<fcitx::ScopedConnection> actionConnections_;
     std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> surroundingTextConn_;
     OpenCCProfileOption lastTraditionalProfile_ = OpenCCProfileOption::S2T;
