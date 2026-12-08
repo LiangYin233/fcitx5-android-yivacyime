@@ -35,6 +35,16 @@ struct FileSignature {
     bool operator==(const FileSignature &) const = default;
 };
 
+/// What the currently open engine was built from; a mismatch with the live
+/// state means the engine is stale and must be reopened.
+struct LoadedEngineConfig {
+    FileSignature dictSig;
+    FileSignature octagramSig;
+    RuntimeParameters params;
+
+    bool operator==(const LoadedEngineConfig &) const = default;
+};
+
 class YivacyCandidateWord final : public fcitx::CandidateWord {
 public:
     YivacyCandidateWord(YivacyAddon *addon,
@@ -62,14 +72,19 @@ public:
     ~YivacyState() override;
 
     YivacySession *ensureSession();
+    YivacySession *session() const noexcept { return session_.get(); }
     void resetSession();
     void commitInterrupted();
     void destroySession();
 
     uint64_t sessionToken() const noexcept { return sessionToken_; }
-    uint64_t engineGeneration() const noexcept { return engineGeneration_; }
-    uint64_t nextQuerySeq() noexcept { return ++querySeq_; }
-    uint64_t currentQuerySeq() const noexcept { return querySeq_; }
+    QueryTicket issueTicket() noexcept {
+        return {sessionToken_, engineGeneration_, ++querySeq_};
+    }
+    /// True when no newer query was issued and the session was not reset since `ticket`.
+    bool isLatest(const QueryTicket &ticket) const noexcept {
+        return ticket.session_token == sessionToken_ && ticket.query_seq == querySeq_;
+    }
     bool isComposing() const noexcept { return composing_; }
 
     void renderSnapshot(const YivacySnapshot *snapshot, bool updateCandidates);
@@ -133,7 +148,7 @@ public:
     void deleteUserCandidate(fcitx::InputContext *ic,
                              const std::string &code,
                              const std::string &text);
-    void scheduleCandidateQuery(fcitx::InputContext *ic, YivacyState *state);
+    void scheduleCandidateQuery(YivacyState *state);
 
 private:
     void initStatusActions();
@@ -154,25 +169,18 @@ private:
     void toggleChinesePunctuation();
     void saveConfigAndReopen();
     void reloadIfDataChanged();
+    LoadedEngineConfig currentEngineConfig() const;
 
     void applyConfig();
     void openEngineFromConfig();
     void destroyAllSessions();
     void syncSurroundingText(fcitx::InputContext *ic);
-    void cancelComposition(YivacySession *session, YivacyState *state);
-    void applyEditAndSchedule(fcitx::InputContext *ic,
-                              YivacyState *state,
+    void cancelComposition(YivacyState *state);
+    void applyEditAndSchedule(YivacyState *state,
                               YivacySnapshot *rawSnapshot,
                               uint32_t statusCode);
-    void moveCompositionCursor(fcitx::InputContext *ic,
-                               YivacyState *state,
-                               YivacySession *session,
-                               int32_t delta);
-    void onWorkerResult(uint64_t sessionToken,
-                        uint64_t engineGeneration,
-                        uint64_t querySeq,
-                        uint32_t statusCode,
-                        QueryResultPtr result);
+    void moveCompositionCursor(YivacyState *state, int32_t delta);
+    void onWorkerResult(QueryTicket ticket, uint32_t statusCode, QueryResultPtr result);
 
     fcitx::Instance *instance_;
     fcitx::FactoryFor<YivacyState> factory_;
@@ -195,11 +203,7 @@ private:
     std::vector<fcitx::ScopedConnection> actionConnections_;
     std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> surroundingTextConn_;
     OpenCCProfileOption lastTraditionalProfile_ = OpenCCProfileOption::S2T;
-    FileSignature loadedDictSig_;
-    FileSignature loadedOctagramSig_;
-    RuntimeParameters loadedRuntimeParams_{};
-    bool loadedOctagramEnabled_ = true;
-    bool hasLoadedEngineConfig_ = false;
+    std::optional<LoadedEngineConfig> loadedEngine_;
 };
 
 class YivacyAddonFactory final : public fcitx::AddonFactory {

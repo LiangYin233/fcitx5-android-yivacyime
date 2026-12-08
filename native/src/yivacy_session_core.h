@@ -135,22 +135,24 @@ LearningStorePtr openLearningStore(const std::string &dbPath, uint32_t *errorCod
 /// Opens a YivacyEngine using yivacy_engine_open_options_init and safe reranker pre-flight checks.
 EngineOpenResult openYivacyEngine(const EngineOpenSpec &spec);
 
+/// Identifies the session, engine generation, and query sequence a candidate query was
+/// prepared for, so a late result can be matched against the state that issued it.
+struct QueryTicket {
+    uint64_t session_token = 0;
+    uint64_t engine_generation = 0;
+    uint64_t query_seq = 0;
+};
+
 /// Single-thread background worker for cancellable off-thread candidate queries.
 class CandidateWorker {
 public:
     struct Job {
-        uint64_t session_token = 0;
-        uint64_t engine_generation = 0;
-        uint64_t query_seq = 0;
+        QueryTicket ticket;
         YivacyCandidateQuery *query = nullptr; // owned until yivacy_query_run or destroy
     };
 
-    using CompletionCallback = std::function<void(
-        uint64_t session_token,
-        uint64_t engine_generation,
-        uint64_t query_seq,
-        uint32_t status_code,
-        QueryResultPtr result)>;
+    using CompletionCallback =
+        std::function<void(QueryTicket ticket, uint32_t status_code, QueryResultPtr result)>;
 
     explicit CandidateWorker(CompletionCallback onComplete);
     ~CandidateWorker();

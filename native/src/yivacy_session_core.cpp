@@ -634,8 +634,7 @@ void CandidateWorker::runLoop() {
         const uint32_t rc = yivacy_query_run(job.query, &rawResult);
         QueryResultPtr result(rawResult);
         if (onComplete_) {
-            onComplete_(job.session_token, job.engine_generation, job.query_seq, rc,
-                        std::move(result));
+            onComplete_(job.ticket, rc, std::move(result));
         }
     }
 }

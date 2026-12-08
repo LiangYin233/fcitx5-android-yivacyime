@@ -339,11 +339,11 @@ int testAsyncWorkerCancellation(const std::string &dictPath) {
     std::condition_variable cv;
     std::vector<std::pair<uint64_t, yivacy::QueryResultPtr>> completed;
 
-    yivacy::CandidateWorker worker([&](uint64_t /*tok*/, uint64_t /*gen*/, uint64_t seq,
-                                       uint32_t rc, yivacy::QueryResultPtr res) {
+    yivacy::CandidateWorker worker([&](yivacy::QueryTicket ticket, uint32_t rc,
+                                       yivacy::QueryResultPtr res) {
         std::lock_guard<std::mutex> lock(mu);
         if (rc == YIVACY_OK && res) {
-            completed.emplace_back(seq, std::move(res));
+            completed.emplace_back(ticket.query_seq, std::move(res));
         }
         cv.notify_all();
     });
@@ -357,9 +357,7 @@ int testAsyncWorkerCancellation(const std::string &dictPath) {
         YivacyCandidateQuery *q = nullptr;
         REQUIRE(yivacy_session_prepare_query(session.get(), &q) == YIVACY_OK);
         yivacy::CandidateWorker::Job job;
-        job.session_token = 1;
-        job.engine_generation = 1;
-        job.query_seq = ++lastSeq;
+        job.ticket = {1, 1, ++lastSeq};
         job.query = q;
         worker.submit(job);
     }

@@ -43,6 +43,13 @@ internal enum class UserDictionarySort(val wireId: Int, val label: String) {
 internal data class DictionaryEntry(val fileName: String, val name: String, val rows: Long, val bytes: Long)
 internal data class OctagramModel(val name: String, val bytes: Long)
 
+internal data class UserDictionaryQuery(
+    val sort: UserDictionarySort = UserDictionarySort.Alphabetical,
+    val search: String = "",
+    val permanentPage: Int = 0,
+    val frequencyPage: Int = 0,
+)
+
 internal data class UserDictionaryEntry(
     val code: String,
     val text: String,
@@ -96,13 +103,7 @@ internal class LibraryRepository(private val context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private var cachedEngineVersion: String? = null
 
-    fun readState(
-        pullRemoteUserDb: Boolean,
-        permanentPageIndex: Int,
-        frequencyPageIndex: Int,
-        userDictSort: UserDictionarySort,
-        userDictSearch: String,
-    ): LibraryState {
+    fun readState(pullRemoteUserDb: Boolean, query: UserDictionaryQuery): LibraryState {
         val manifest = readManifest()
         val entries = manifest?.optJSONArray("files").objects().associateBy { it.optString("file") }
         val dictionaries = listDictionaries().map { file ->
@@ -127,12 +128,7 @@ internal class LibraryRepository(private val context: Context) {
         if (pullRemoteUserDb) {
             refreshUserCacheFromSource()
         }
-        val userDictionary = queryUserCacheState(
-            permanentPageIndex,
-            frequencyPageIndex,
-            userDictSort,
-            userDictSearch,
-        )
+        val userDictionary = queryUserCacheState(query)
         return LibraryState(
             dictionaries = dictionaries,
             directBin = directBin,
@@ -198,12 +194,7 @@ internal class LibraryRepository(private val context: Context) {
         File(dir, USER_DB_SHM_NAME).delete()
     }
 
-    private fun queryUserCacheState(
-        permanentPageIndex: Int,
-        frequencyPageIndex: Int,
-        sort: UserDictionarySort,
-        search: String,
-    ): UserDictionaryState {
+    private fun queryUserCacheState(query: UserDictionaryQuery): UserDictionaryState {
         if (!userCacheDb.isFile) {
             return UserDictionaryState(
                 permanentCount = 0,
@@ -217,17 +208,15 @@ internal class LibraryRepository(private val context: Context) {
         val frequencyCount = counts.optLong("frequency_count", 0L)
         val permanentPage = readLayerPage(
             UserDictionaryLayer.Permanent,
-            permanentPageIndex,
+            query.permanentPage,
             permanentCount,
-            sort,
-            search,
+            query,
         )
         val frequencyPage = readLayerPage(
             UserDictionaryLayer.Frequency,
-            frequencyPageIndex,
+            query.frequencyPage,
             frequencyCount,
-            sort,
-            search,
+            query,
         )
         return UserDictionaryState(
             permanentCount = permanentCount,
@@ -241,8 +230,7 @@ internal class LibraryRepository(private val context: Context) {
         layer: UserDictionaryLayer,
         requestedPage: Int,
         knownCount: Long,
-        sort: UserDictionarySort,
-        search: String,
+        query: UserDictionaryQuery,
     ): UserDictionaryPageData {
         val pageCount = if (knownCount <= 0) 0 else ((knownCount - 1) / USER_DICT_PAGE_SIZE + 1).toInt()
         val effectivePage = if (pageCount == 0) 0 else requestedPage.coerceIn(0, pageCount - 1)
@@ -253,8 +241,8 @@ internal class LibraryRepository(private val context: Context) {
                 layer.wireId,
                 offset,
                 USER_DICT_PAGE_SIZE,
-                sort.wireId,
-                search,
+                query.sort.wireId,
+                query.search,
             ),
             "读取${layer.title}失败",
         )
