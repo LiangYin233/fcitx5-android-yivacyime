@@ -79,19 +79,7 @@ bool isComposingInputChar(uint32_t cp) {
         (cp >= '0' && cp <= '9')) {
         return true;
     }
-    switch (cp) {
-    case '\'':
-    case '\\':
-    case '.':
-    case '-':
-    case '_':
-    case '/':
-    case ':':
-    case ',':
-        return true;
-    default:
-        return false;
-    }
+    return cp == '\'';
 }
 
 // Commits the default candidate and clears the preedit, without scheduling an
@@ -757,7 +745,7 @@ void YivacyAddon::initStatusActions() {
     // named "punctuation"; the mapping itself comes from the punctuation addon
     // that ships with the host app.
     punctuationAction_ = registerToggleAction(
-        uiManager, "punctuation", "，", "中文标点",
+        uiManager, "punctuation", "", "中文标点",
         [this]() { toggleChinesePunctuation(); });
     if (punctuationAction_->id() == 0) {
         // The official punctuation addon already owns this name, so the host
@@ -850,6 +838,7 @@ void YivacyAddon::updateActionStates(bool notifyIcs) {
         punctuationAction_->setChecked(punctuationOn);
         punctuationAction_->setIcon(punctuationOn ? "fcitx-punc-active"
                                                  : "fcitx-punc-inactive");
+        punctuationAction_->setShortText(punctuationOn ? "全角" : "半角");
     }
     if (!notifyIcs || !instance_) {
         return;

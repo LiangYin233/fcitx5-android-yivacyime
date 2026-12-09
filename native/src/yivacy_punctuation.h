@@ -41,8 +41,7 @@ struct PunctuationEntry {
 /// engine key-mapping table (`shared/host/src/key_mappings.rs`).
 ///
 /// Shifted keys are listed twice: once as base symbol + Shift, and once as the
-/// shifted keysym, because layouts normalise them either way. `\` is absent on
-/// purpose: it stays an input-code character.
+/// shifted keysym, because layouts normalise them either way.
 inline constexpr PunctuationEntry kChinesePunctuation[] = {
     {punct::kComma, false, "，"},
     {punct::kComma, true, "《"},
@@ -68,10 +67,11 @@ inline constexpr PunctuationEntry kChinesePunctuation[] = {
     {punct::kParenLeft, false, "（"},
     {punct::kParenRight, false, "）"},
     {punct::kUnderscore, false, "——"},
+    {punct::kBackslash, false, "、"},
 };
 
 /// Returns the UTF-8 replacement for `sym`, or nullptr when the symbol is not
-/// part of the Chinese punctuation set (letters, digits, quotes, `\`, `-`).
+/// part of the Chinese punctuation set (letters, digits, quotes, `-`).
 inline const char *chinesePunctuation(uint32_t sym, bool shift) noexcept {
     for (const auto &entry : kChinesePunctuation) {
         if (entry.sym == sym && entry.shift == shift) {

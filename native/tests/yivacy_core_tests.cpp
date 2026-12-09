@@ -690,8 +690,9 @@ int testPunctuationMapping() {
     REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kBracketLeft, false), "【") == 0);
     REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kBracketRight, false), "】") == 0);
 
-    // Backslash and hyphen stay input-code characters instead of punctuation.
-    REQUIRE(chinesePunctuation(yivacy::punct::kBackslash, false) == nullptr);
+    // Backslash commits the enumeration comma; the hyphen has no mapping.
+    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kBackslash, false), "、") == 0);
+    REQUIRE(chinesePunctuation(yivacy::punct::kBackslash, true) == nullptr);
     REQUIRE(chinesePunctuation(yivacy::punct::kMinus, false) == nullptr);
 
     // Quotes alternate between opening and closing characters.
