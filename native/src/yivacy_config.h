@@ -172,6 +172,10 @@ FCITX_CONFIGURATION(
         this, "SymbolEnabled", "符号联想", true,
         fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
         fcitx::ToolTipAnnotation("完整词条匹配时显示符号候选")};
+    BoolTooltipOption predictionEnabled{
+        this, "PredictionEnabled", "上屏后预测下一个字", true,
+        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
+        fcitx::ToolTipAnnotation("上屏完成后，在候选栏显示神经模型预测的下一个字（需启用神经重排）")};
     BoolTooltipOption chinesePunctuation{
         this, "ChinesePunctuation", "中文标点", true,
         fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),

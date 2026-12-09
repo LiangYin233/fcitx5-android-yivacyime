@@ -271,9 +271,7 @@ std::string extractSurroundingPrefix(const fcitx::SurroundingText &st, size_t ma
 class YivacyPredictionWord final : public fcitx::CandidateWord {
 public:
     YivacyPredictionWord(YivacyAddon *addon, std::string text)
-        : fcitx::CandidateWord(fcitx::Text(text)), addon_(addon), text_(std::move(text)) {
-        setComment(fcitx::Text("预测"));
-    }
+        : fcitx::CandidateWord(fcitx::Text(text)), addon_(addon), text_(std::move(text)) {}
 
     void select(fcitx::InputContext *inputContext) const override {
         if (addon_ && inputContext) {
@@ -789,6 +787,9 @@ void YivacyAddon::initStatusActions() {
     symbolAction_ = registerToggleAction(
         uiManager, "yivacy-symbol", "符号联想", "完整词条匹配时显示符号候选",
         [this]() { toggleSymbol(); });
+    predictionAction_ = registerToggleAction(
+        uiManager, "yivacy-prediction", "联想", "上屏完成后预测下一个字",
+        [this]() { togglePrediction(); });
 
     // fcitx5-android resolves keyboard key labels by looking for a status action
     // named "punctuation"; the mapping itself comes from the punctuation addon
@@ -819,6 +820,9 @@ void YivacyAddon::registerStatusActionsOnIc(fcitx::InputContext *ic) {
     }
     if (symbolAction_) {
         statusArea.addAction(fcitx::StatusGroup::InputMethod, symbolAction_.get());
+    }
+    if (predictionAction_) {
+        statusArea.addAction(fcitx::StatusGroup::InputMethod, predictionAction_.get());
     }
     if (punctuationAction_) {
         statusArea.addAction(fcitx::StatusGroup::InputMethod, punctuationAction_.get());
@@ -851,6 +855,9 @@ void YivacyAddon::updateIcActions(fcitx::InputContext *ic) const {
     if (symbolAction_) {
         symbolAction_->update(ic);
     }
+    if (predictionAction_) {
+        predictionAction_->update(ic);
+    }
     if (punctuationAction_) {
         punctuationAction_->update(ic);
     }
@@ -881,6 +888,9 @@ void YivacyAddon::updateActionStates(bool notifyIcs) {
     }
     if (symbolAction_) {
         symbolAction_->setChecked(*config_.symbolEnabled);
+    }
+    if (predictionAction_) {
+        predictionAction_->setChecked(*config_.predictionEnabled);
     }
     if (punctuationAction_) {
         const bool punctuationOn = *config_.chinesePunctuation;
@@ -930,6 +940,30 @@ void YivacyAddon::toggleSymbol() {
     saveConfigAndReopen();
 }
 
+void YivacyAddon::togglePrediction() {
+    // Purely input-layer behaviour, so no engine reopen and no session teardown.
+    config_.predictionEnabled.setValue(!*config_.predictionEnabled);
+    fcitx::safeSaveAsIni(config_, "conf/yivacy.conf");
+    if (!*config_.predictionEnabled) {
+        clearAllPredictionUis();
+    }
+    updateActionStates();
+}
+
+void YivacyAddon::clearAllPredictionUis() {
+    if (!instance_) {
+        return;
+    }
+    instance_->inputContextManager().foreach([this](fcitx::InputContext *ic) {
+        if (auto *state = ic->propertyFor(&factory_)) {
+            if (state->hasPredictions() && !state->isComposing()) {
+                state->clearUi();
+            }
+        }
+        return true;
+    });
+}
+
 void YivacyAddon::toggleChinesePunctuation() {
     // Purely input-layer behaviour, so no engine reopen and no session teardown.
     config_.chinesePunctuation.setValue(!*config_.chinesePunctuation);
@@ -951,6 +985,9 @@ void YivacyAddon::reloadConfig() {
 void YivacyAddon::applyConfig() {
     if (currentEngineConfig() != loadedEngine_) {
         openEngineFromConfig();
+    }
+    if (!*config_.predictionEnabled) {
+        clearAllPredictionUis();
     }
     updateActionStates();
 }

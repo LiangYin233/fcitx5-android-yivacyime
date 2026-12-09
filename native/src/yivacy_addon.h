@@ -170,7 +170,10 @@ public:
     void scheduleCandidateQuery(YivacyState *state);
 
 private:
-    bool canPredict() const noexcept { return engine_ && rerankerActive_; }
+    bool canPredict() const noexcept {
+        return engine_ && rerankerActive_ && *config_.predictionEnabled;
+    }
+    void clearAllPredictionUis();
     void predictForContext(fcitx::InputContext *ic, YivacyState *state, const std::string &context);
     void clearPredictionUi(fcitx::InputContext *ic, YivacyState *state);
     void initStatusActions();
@@ -188,6 +191,7 @@ private:
     void toggleOpenCC();
     void toggleEmoji();
     void toggleSymbol();
+    void togglePrediction();
     void toggleChinesePunctuation();
     void saveConfigAndReopen();
     void reloadIfDataChanged();
@@ -219,6 +223,7 @@ private:
     std::unique_ptr<fcitx::SimpleAction> openccAction_;
     std::unique_ptr<fcitx::SimpleAction> emojiAction_;
     std::unique_ptr<fcitx::SimpleAction> symbolAction_;
+    std::unique_ptr<fcitx::SimpleAction> predictionAction_;
     // Named "punctuation" so fcitx5-android's PunctuationComponent relabels the
     // keyboard keys from the punctuation addon mapping. Null when the official
     // punctuation addon already owns that action name.
