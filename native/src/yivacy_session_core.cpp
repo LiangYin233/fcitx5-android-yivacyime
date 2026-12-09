@@ -288,16 +288,9 @@ int computeUtcOffsetMinutes(const std::tm &localTm, std::time_t now) {
 
 } // namespace
 
-bool verifyFfiAbi(std::string *engineVersionOut) {
-    const uint32_t abi = yivacy_ffi_abi_version();
-    if (abi != YIVACY_FFI_ABI_VERSION) {
-        return false;
-    }
-    if (engineVersionOut) {
-        const char *ver = yivacy_ffi_engine_version();
-        *engineVersionOut = ver ? ver : "";
-    }
-    return true;
+std::string engineVersion() {
+    const char *ver = yivacy_ffi_engine_version();
+    return ver ? ver : "";
 }
 
 int32_t computePreeditCursorDelta(std::string_view preedit,
@@ -470,11 +463,6 @@ LearningStorePtr openLearningStore(const std::string &dbPath, uint32_t *errorCod
 
 EngineOpenResult openYivacyEngine(const EngineOpenSpec &spec) {
     EngineOpenResult res;
-    if (!verifyFfiAbi()) {
-        res.error_code = YIVACY_ERR_INTERNAL;
-        res.diagnostic = "yivacy_ffi ABI version mismatch";
-        return res;
-    }
 
     OwnedBytesView dictView;
     OwnedBytesView octagramView;

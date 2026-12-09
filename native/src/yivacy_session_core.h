@@ -108,8 +108,8 @@ struct EngineOpenResult {
     std::string diagnostic;
 };
 
-/// Verifies that the linked static library matches YIVACY_FFI_ABI_VERSION.
-bool verifyFfiAbi(std::string *engineVersionOut = nullptr);
+/// Returns the version string reported by the linked yivacy-ffi static library.
+std::string engineVersion();
 
 /// Computes the signed Unicode-scalar cursor delta to move from `cursorUtf8Bytes`
 /// to `targetCharIndex` within a UTF-8 `preedit` string (clamping negative or

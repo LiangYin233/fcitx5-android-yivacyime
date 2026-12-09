@@ -131,10 +131,8 @@ bool readBufferString(YivacyBuffer *raw, std::string *out) {
     return true;
 }
 
-int testAbiAndParameters(const std::string &dictPath) {
-    std::string engineVer;
-    REQUIRE(yivacy::verifyFfiAbi(&engineVer));
-    REQUIRE(!engineVer.empty());
+int testEngineVersionAndParameters(const std::string &dictPath) {
+    REQUIRE(!yivacy::engineVersion().empty());
 
     // Ensure options_init sets struct_size properly and serializeParametersJson has no unknown fields.
     yivacy::EngineOpenSpec spec;
@@ -514,15 +512,50 @@ int testLearningStorePersistenceAndMaintenance(const std::string &dictPath) {
         REQUIRE(readBufferString(rawList, &listJson));
         REQUIRE(listJson.find("nihao") != std::string::npos);
 
+        // Merge one permanent user entry so the permanent-only delete path is exercised.
+        const std::string permanentEntry =
+            R"({"entries":[{"layer":"permanent","code":"nihao","text":"你好",)"
+            R"("reading":["ni","hao"],"frequency":3,"effective_frequency":3.0,"source":null}],)"
+            R"("context_unigrams":[],"context_bigrams":[]})";
+        REQUIRE(yivacy_learning_store_merge_json(
+                    store.get(), reinterpret_cast<const uint8_t *>(permanentEntry.data()),
+                    permanentEntry.size()) == YIVACY_OK);
+
+        YivacyBuffer *rawPermanentList = nullptr;
+        REQUIRE(yivacy_learning_store_list_entries(
+                    store.get(), YIVACY_USER_CLEAR_PERMANENT, 0, 20,
+                    YIVACY_USER_SORT_ALPHABETICAL, nullptr, &rawPermanentList) == YIVACY_OK);
+        std::string permanentJson;
+        REQUIRE(readBufferString(rawPermanentList, &permanentJson));
+        REQUIRE(permanentJson.find("\"nihao\"") != std::string::npos);
+
+        uint64_t deleted = 0;
         REQUIRE(yivacy_learning_store_delete_entry(
-                    store.get(), YIVACY_USER_CLEAR_ALL, "nihao", "你好") == YIVACY_OK);
-        YivacyBuffer *rawListAfterDelete = nullptr;
+                    store.get(), "nihao", "你好", &deleted) == YIVACY_OK);
+        REQUIRE(deleted == 1);
+
+        YivacyBuffer *rawPermanentAfterDelete = nullptr;
+        REQUIRE(yivacy_learning_store_list_entries(
+                    store.get(), YIVACY_USER_CLEAR_PERMANENT, 0, 20,
+                    YIVACY_USER_SORT_ALPHABETICAL, nullptr, &rawPermanentAfterDelete) == YIVACY_OK);
+        std::string permanentAfterJson;
+        REQUIRE(readBufferString(rawPermanentAfterDelete, &permanentAfterJson));
+        REQUIRE(permanentAfterJson.find("\"nihao\"") == std::string::npos);
+
+        // Deleting again removes nothing: the permanent layer no longer holds the entry.
+        deleted = 0;
+        REQUIRE(yivacy_learning_store_delete_entry(
+                    store.get(), "nihao", "你好", &deleted) == YIVACY_OK);
+        REQUIRE(deleted == 0);
+
+        // Learned frequency rows are untouched by the permanent-layer delete.
+        YivacyBuffer *rawFrequencyAfterDelete = nullptr;
         REQUIRE(yivacy_learning_store_list_entries(
                     store.get(), YIVACY_USER_CLEAR_FREQUENCY, 0, 20,
-                    YIVACY_USER_SORT_ALPHABETICAL, nullptr, &rawListAfterDelete) == YIVACY_OK);
-        std::string afterJson;
-        REQUIRE(readBufferString(rawListAfterDelete, &afterJson));
-        REQUIRE(afterJson.find("\"nihao\"") == std::string::npos);
+                    YIVACY_USER_SORT_ALPHABETICAL, nullptr, &rawFrequencyAfterDelete) == YIVACY_OK);
+        std::string frequencyAfterJson;
+        REQUIRE(readBufferString(rawFrequencyAfterDelete, &frequencyAfterJson));
+        REQUIRE(frequencyAfterJson.find("\"nihao\"") != std::string::npos);
 
         REQUIRE(yivacy_learning_store_clear(store.get(), YIVACY_USER_CLEAR_ALL) == YIVACY_OK);
         REQUIRE(yivacy_learning_store_merge_json(store.get(), backup.data(), backup.size()) ==
@@ -728,8 +761,8 @@ int main() {
     }
     std::cout << "Running yivacy_core_tests with dictionary: " << dictPath << "\n";
 
-    if (testAbiAndParameters(dictPath) != 0) return 1;
-    std::cout << "[PASS] testAbiAndParameters\n";
+    if (testEngineVersionAndParameters(dictPath) != 0) return 1;
+    std::cout << "[PASS] testEngineVersionAndParameters\n";
 
     if (testCorePinyinAndPartialSelection(dictPath) != 0) return 1;
     std::cout << "[PASS] testCorePinyinAndPartialSelection\n";

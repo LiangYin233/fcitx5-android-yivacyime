@@ -510,14 +510,7 @@ void YivacyState::renderSnapshot(const YivacySnapshot *snapshot, bool updateCand
 YivacyAddon::YivacyAddon(fcitx::Instance *instance)
     : instance_(instance),
       factory_([this](fcitx::InputContext &ic) { return new YivacyState(this, &ic); }) {
-    std::string engineVer;
-    if (!verifyFfiAbi(&engineVer)) {
-        FCITX_ERROR() << "Yivacy FFI ABI version mismatch! Expected " << YIVACY_FFI_ABI_VERSION
-                      << ", got " << yivacy_ffi_abi_version();
-        return;
-    }
-    FCITX_INFO() << "Yivacy FFI ABI v" << YIVACY_FFI_ABI_VERSION
-                 << ", engine version " << engineVer;
+    FCITX_INFO() << "Yivacy engine version " << engineVersion();
 
     fcitx::readAsIni(config_, "conf/yivacy.conf");
 
@@ -1054,10 +1047,16 @@ void YivacyAddon::deleteUserCandidate(fcitx::InputContext *ic,
     if (!state) {
         return;
     }
+    uint64_t deleted = 0;
     const uint32_t rc = yivacy_learning_store_delete_entry(
-        learningStore_.get(), YIVACY_USER_CLEAR_ALL, code.c_str(), text.c_str());
+        learningStore_.get(), code.c_str(), text.c_str(), &deleted);
     if (rc != YIVACY_OK) {
         FCITX_WARN() << "yivacy_learning_store_delete_entry failed: code=" << rc;
+        return;
+    }
+    if (deleted == 0) {
+        FCITX_DEBUG() << "yivacy_learning_store_delete_entry removed no permanent entry: "
+                      << code << " " << text;
         return;
     }
     scheduleCandidateQuery(state);
