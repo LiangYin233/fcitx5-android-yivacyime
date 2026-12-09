@@ -89,7 +89,10 @@ internal fun LibraryScreen(
     onImportUserData: () -> Unit,
     onClearUserDictionary: () -> Unit,
     onDeleteUserEntry: (UserDictionaryLayer, UserDictionaryEntry) -> Unit,
+    onDeleteUserOverride: (CandidateOverrideEntry) -> Unit,
+    onClearUserOverrides: () -> Unit,
     onChangeUserPage: (UserDictionaryLayer, Int) -> Unit,
+    onChangeOverridePage: (Int) -> Unit,
     userDictSort: UserDictionarySort,
     userDictSearch: String,
     onChangeUserDictSort: (UserDictionarySort) -> Unit,
@@ -161,7 +164,10 @@ internal fun LibraryScreen(
                                 onImportUserData = onImportUserData,
                                 onClearUserDictionary = onClearUserDictionary,
                                 onDeleteUserEntry = onDeleteUserEntry,
+                                onDeleteUserOverride = onDeleteUserOverride,
+                                onClearUserOverrides = onClearUserOverrides,
                                 onChangeUserPage = onChangeUserPage,
+                                onChangeOverridePage = onChangeOverridePage,
                                 userDictSort = userDictSort,
                                 userDictSearch = userDictSearch,
                                 onChangeUserDictSort = onChangeUserDictSort,
@@ -308,7 +314,10 @@ private fun UserDictionaryTab(
     onImportUserData: () -> Unit,
     onClearUserDictionary: () -> Unit,
     onDeleteUserEntry: (UserDictionaryLayer, UserDictionaryEntry) -> Unit,
+    onDeleteUserOverride: (CandidateOverrideEntry) -> Unit,
+    onClearUserOverrides: () -> Unit,
     onChangeUserPage: (UserDictionaryLayer, Int) -> Unit,
+    onChangeOverridePage: (Int) -> Unit,
     userDictSort: UserDictionarySort,
     userDictSearch: String,
     onChangeUserDictSort: (UserDictionarySort) -> Unit,
@@ -346,7 +355,11 @@ private fun UserDictionaryTab(
             DangerButton(
                 "清空所有",
                 onClearUserDictionary,
-                enabled = userState != null && (userState.permanentCount > 0 || userState.frequencyCount > 0),
+                enabled = userState != null && (
+                    userState.permanentCount > 0 ||
+                        userState.frequencyCount > 0 ||
+                        userState.overrides.totalCount > 0
+                    ),
             )
         }
     }
@@ -401,6 +414,12 @@ private fun UserDictionaryTab(
             emptyText = searchEmptyText ?: userState.frequencyPage.layer.emptyText,
             onDeleteEntry = { entry -> onDeleteUserEntry(UserDictionaryLayer.Frequency, entry) },
             onChangePage = { page -> onChangeUserPage(UserDictionaryLayer.Frequency, page) },
+        )
+        CandidateOverrideCard(
+            page = userState.overrides,
+            onDeleteEntry = onDeleteUserOverride,
+            onClearAll = onClearUserOverrides,
+            onChangePage = onChangeOverridePage,
         )
     } else {
         SectionCard("用户词条") {
@@ -488,6 +507,86 @@ private fun UserDictionaryLayerCard(
 }
 
 @Composable
+private fun CandidateOverrideCard(
+    page: CandidateOverridePageData,
+    onDeleteEntry: (CandidateOverrideEntry) -> Unit,
+    onClearAll: () -> Unit,
+    onChangePage: (Int) -> Unit,
+) {
+    val pageCount = if (page.totalCount <= 0) 0 else ((page.totalCount - 1) / USER_DICT_PAGE_SIZE + 1).toInt()
+    SectionCard("候选屏蔽与置顶") {
+        SupportingText("在输入法候选词上长按可选择屏蔽或置顶；屏蔽的候选不再出现，置顶的候选排在最前。")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+            ) {
+                Text(
+                    "${formatRows(page.totalCount)} 条",
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+            DangerButton("清空全部", onClearAll, enabled = page.totalCount > 0)
+        }
+        HorizontalDivider()
+        if (page.entries.isEmpty()) {
+            SupportingText("暂无屏蔽或置顶的候选")
+        } else {
+            page.entries.forEachIndexed { idx, entry ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(entry.text, style = MaterialTheme.typography.titleSmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                entry.code,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                entry.kind.label,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    DangerButton("取消", { onDeleteEntry(entry) })
+                }
+                if (idx < page.entries.lastIndex) {
+                    HorizontalDivider()
+                }
+            }
+        }
+        HorizontalDivider()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SupportingText("第 ${if (pageCount > 0) page.pageIndex + 1 else 0} / $pageCount 页")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { onChangePage(page.pageIndex - 1) },
+                    enabled = page.pageIndex > 0,
+                ) { Text("上一页") }
+                OutlinedButton(
+                    onClick = { onChangePage(page.pageIndex + 1) },
+                    enabled = page.pageIndex + 1 < pageCount,
+                ) { Text("下一页") }
+            }
+        }
+    }
+}
+
+@Composable
 private fun StatusAndGuideTab(
     library: LibraryState?,
     onAuthorize: () -> Unit,
@@ -505,6 +604,10 @@ private fun StatusAndGuideTab(
             library?.userDictionary?.let {
                 "永久记忆 ${formatRows(it.permanentCount)} 条 · 智能调频 ${formatRows(it.frequencyCount)} 条"
             } ?: "—",
+        )
+        StatusLine(
+            "候选屏蔽与置顶",
+            library?.userDictionary?.let { "${formatRows(it.overrides.totalCount)} 条" } ?: "—",
         )
         StatusLine(
             "Fcitx5 同步",

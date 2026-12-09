@@ -52,18 +52,22 @@ public:
                         std::string text,
                         std::string code,
                         uint32_t attributesMask,
+                        uint32_t source,
                         const char *annotation);
 
     void select(fcitx::InputContext *inputContext) const override;
 
+    uint32_t candidateId() const noexcept { return candidateId_; }
     const std::string &code() const noexcept { return code_; }
     uint32_t attributesMask() const noexcept { return attributesMask_; }
+    uint32_t source() const noexcept { return source_; }
 
 private:
     YivacyAddon *addon_;
     uint32_t candidateId_;
     std::string code_;
     uint32_t attributesMask_;
+    uint32_t source_;
 };
 
 class YivacyState final : public fcitx::InputContextProperty {
@@ -90,6 +94,19 @@ public:
     void renderSnapshot(const YivacySnapshot *snapshot, bool updateCandidates);
     void clearUi();
 
+    /// Next-character predictions shown while no composition is active.
+    bool hasPredictions() const noexcept { return !predictions_.empty(); }
+    const std::vector<std::string> &predictions() const noexcept { return predictions_; }
+    const std::string &predictionContext() const noexcept { return predictionContext_; }
+    void setPredictions(std::vector<std::string> predictions, std::string context) noexcept {
+        predictions_ = std::move(predictions);
+        predictionContext_ = std::move(context);
+    }
+    void clearPredictionState() noexcept {
+        predictions_.clear();
+        predictionContext_.clear();
+    }
+
     /// Returns whether the next quote of `single` should be the closing one,
     /// then flips the toggle for the opposite quote character.
     bool takeQuoteClosing(bool single) noexcept {
@@ -110,6 +127,8 @@ private:
     bool candidatesCurrent_ = false;
     bool nextSingleQuoteClosing_ = false;
     bool nextDoubleQuoteClosing_ = false;
+    std::vector<std::string> predictions_;
+    std::string predictionContext_;
 };
 
 class YivacyAddon final : public fcitx::InputMethodEngineV3 {
@@ -142,15 +161,18 @@ public:
 
     YivacyEngine *engineHandle() const noexcept { return engine_.get(); }
     uint64_t engineGeneration() const noexcept { return engineGeneration_; }
-    bool canDeleteUserCandidate() const noexcept { return learningStore_ != nullptr; }
+    bool canActOnCandidates() const noexcept { return learningStore_ != nullptr; }
 
     void selectCandidateById(fcitx::InputContext *ic, uint32_t candidateId);
-    void deleteUserCandidate(fcitx::InputContext *ic,
-                             const std::string &code,
-                             const std::string &text);
+    void applyCandidateAction(fcitx::InputContext *ic, uint32_t candidateId, uint32_t action);
+    void requestPredictions(fcitx::InputContext *ic, const std::string &committedSuffix);
+    void selectPrediction(fcitx::InputContext *ic, const std::string &text);
     void scheduleCandidateQuery(YivacyState *state);
 
 private:
+    bool canPredict() const noexcept { return engine_ && rerankerActive_; }
+    void predictForContext(fcitx::InputContext *ic, YivacyState *state, const std::string &context);
+    void clearPredictionUi(fcitx::InputContext *ic, YivacyState *state);
     void initStatusActions();
     std::unique_ptr<fcitx::SimpleAction> registerToggleAction(
         fcitx::UserInterfaceManager &uiManager,
@@ -188,6 +210,7 @@ private:
     LearningStorePtr learningStore_;
     EnginePtr engine_;
     uint64_t engineGeneration_ = 0;
+    bool rerankerActive_ = false;
     std::unique_ptr<CandidateWorker> worker_;
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
 

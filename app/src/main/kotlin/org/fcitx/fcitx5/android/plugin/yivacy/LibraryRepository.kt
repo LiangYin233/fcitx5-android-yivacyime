@@ -29,9 +29,19 @@ internal enum class UserDictionaryLayer(val wireId: Int, val title: String, val 
 }
 
 internal enum class UserDictionaryClearScope(val wireId: Int, val label: String) {
-    All(2, "全部用户词条与调频记录"),
+    All(2, "全部用户词条、调频与候选屏蔽/置顶"),
     Permanent(1, "仅用户词典记忆"),
     Frequency(0, "仅智能调频记忆"),
+}
+
+internal enum class CandidateOverrideKind(val wireName: String, val label: String) {
+    Blocked("blocked", "屏蔽"),
+    Pinned("pinned", "置顶"),
+    ;
+
+    companion object {
+        fun fromWire(name: String): CandidateOverrideKind? = entries.firstOrNull { it.wireName == name }
+    }
 }
 
 internal enum class UserDictionarySort(val wireId: Int, val label: String) {
@@ -48,6 +58,7 @@ internal data class UserDictionaryQuery(
     val search: String = "",
     val permanentPage: Int = 0,
     val frequencyPage: Int = 0,
+    val overridePage: Int = 0,
 )
 
 internal data class UserDictionaryEntry(
@@ -63,11 +74,24 @@ internal data class UserDictionaryPageData(
     val entries: List<UserDictionaryEntry>,
 )
 
+internal data class CandidateOverrideEntry(
+    val code: String,
+    val text: String,
+    val kind: CandidateOverrideKind,
+)
+
+internal data class CandidateOverridePageData(
+    val pageIndex: Int,
+    val totalCount: Long,
+    val entries: List<CandidateOverrideEntry>,
+)
+
 internal data class UserDictionaryState(
     val permanentCount: Long,
     val frequencyCount: Long,
     val permanentPage: UserDictionaryPageData,
     val frequencyPage: UserDictionaryPageData,
+    val overrides: CandidateOverridePageData,
 )
 
 internal data class LibraryState(
@@ -201,6 +225,7 @@ internal class LibraryRepository(private val context: Context) {
                 frequencyCount = 0,
                 permanentPage = UserDictionaryPageData(UserDictionaryLayer.Permanent, 0, 0, emptyList()),
                 frequencyPage = UserDictionaryPageData(UserDictionaryLayer.Frequency, 0, 0, emptyList()),
+                overrides = CandidateOverridePageData(0, 0, emptyList()),
             )
         }
         val counts = requireOkJson(YivacyDictCompiler.userDictCounts(userCacheDb), "读取用户词典计数失败")
@@ -223,6 +248,36 @@ internal class LibraryRepository(private val context: Context) {
             frequencyCount = frequencyCount,
             permanentPage = permanentPage,
             frequencyPage = frequencyPage,
+            overrides = readOverridePage(query.overridePage),
+        )
+    }
+
+    private fun readOverridePage(requestedPage: Int): CandidateOverridePageData {
+        val first = readOverridePageAt(0)
+        val pageCount = if (first.totalCount <= 0) 0 else ((first.totalCount - 1) / USER_DICT_PAGE_SIZE + 1).toInt()
+        val effectivePage = if (pageCount == 0) 0 else requestedPage.coerceIn(0, pageCount - 1)
+        if (effectivePage == 0) return first
+        return readOverridePageAt(effectivePage)
+    }
+
+    private fun readOverridePageAt(pageIndex: Int): CandidateOverridePageData {
+        val offset = pageIndex.toLong() * USER_DICT_PAGE_SIZE
+        val json = requireOkJson(
+            YivacyDictCompiler.userOverridePage(userCacheDb, offset, USER_DICT_PAGE_SIZE),
+            "读取候选屏蔽与置顶失败",
+        )
+        val entries = json.optJSONArray("entries").objects().mapNotNull { obj ->
+            val kind = CandidateOverrideKind.fromWire(obj.optString("kind")) ?: return@mapNotNull null
+            CandidateOverrideEntry(
+                code = obj.optString("code"),
+                text = obj.optString("text"),
+                kind = kind,
+            )
+        }
+        return CandidateOverridePageData(
+            pageIndex = pageIndex,
+            totalCount = json.optLong("total_count", 0L),
+            entries = entries,
         )
     }
 
@@ -424,6 +479,24 @@ internal class LibraryRepository(private val context: Context) {
             "用户词典已清空"
         }
 
+    fun deleteUserOverride(code: String, text: String): Notice =
+        mutateUserDb("删除候选屏蔽或置顶失败") { workDb ->
+            requireOkJson(
+                YivacyDictCompiler.userOverrideClear(workDb, code, text),
+                "删除候选屏蔽或置顶失败",
+            )
+            "已取消「$text」的屏蔽或置顶"
+        }
+
+    fun clearUserOverrides(): Notice =
+        mutateUserDb("清空候选屏蔽与置顶失败") { workDb ->
+            requireOkJson(
+                YivacyDictCompiler.userOverrideClearAll(workDb),
+                "清空候选屏蔽与置顶失败",
+            )
+            "候选屏蔽与置顶已清空"
+        }
+
     fun exportUserDictionary(target: Uri): Notice {
         refreshUserCacheFromSource()
         return withUserStagingFile(".export-", ".dict.yaml") { stagingYaml ->
@@ -466,9 +539,11 @@ internal class LibraryRepository(private val context: Context) {
                 val report = result.optJSONObject("report")
                 val perm = report?.optJSONObject("permanent")
                 val freq = report?.optJSONObject("frequency")
+                val overrides = report?.optJSONObject("overrides")
                 val added = (perm?.optLong("added") ?: 0L) + (freq?.optLong("added") ?: 0L)
                 val updated = (perm?.optLong("updated") ?: 0L) + (freq?.optLong("updated") ?: 0L)
-                "已合并用户数据备份（新增词条 $added 条，更新 $updated 条）"
+                val overrideAdded = overrides?.optLong("added") ?: 0L
+                "已合并用户数据备份（新增词条 $added 条，更新 $updated 条，候选屏蔽/置顶 $overrideAdded 条）"
             }
         }
     }

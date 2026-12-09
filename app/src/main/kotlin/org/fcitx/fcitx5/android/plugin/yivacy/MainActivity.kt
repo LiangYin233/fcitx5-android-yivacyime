@@ -159,7 +159,23 @@ class MainActivity : ComponentActivity() {
                     "删除",
                 ) { model.deleteUserEntry(layer, entry.code, entry.text) }
             },
+            onDeleteUserOverride = { entry ->
+                confirmation = Confirmation(
+                    "取消${entry.kind.label}",
+                    "确定取消「${entry.text}」（${entry.code}）的${entry.kind.label}吗？",
+                    "取消",
+                ) { model.deleteUserOverride(entry) }
+            },
+            onClearUserOverrides = {
+                confirmation = Confirmation(
+                    "清空候选屏蔽与置顶",
+                    "确定清空全部候选屏蔽与置顶记录吗？此操作无法撤销。",
+                    "清空",
+                    model::clearUserOverrides,
+                )
+            },
             onChangeUserPage = model::setUserDictionaryPage,
+            onChangeOverridePage = model::setUserOverridePage,
             userDictSort = model.userDictSort,
             userDictSearch = model.userDictSearch,
             onChangeUserDictSort = model::setUserDictionarySort,

@@ -26,6 +26,15 @@ extern char *yivacy_user_dict_delete_entry(
     const char *code,
     const char *text);
 extern char *yivacy_user_dict_clear(const char *db_path, uint32_t scope);
+extern char *yivacy_user_override_page(
+    const char *db_path,
+    uint64_t offset,
+    uint8_t page_size);
+extern char *yivacy_user_override_clear(
+    const char *db_path,
+    const char *code,
+    const char *text);
+extern char *yivacy_user_override_clear_all(const char *db_path);
 extern char *yivacy_user_dict_import_yaml(
     const char *db_path,
     const char *dict_bin_path,
@@ -246,4 +255,59 @@ Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeUserDictMer
     jstring jsonPath) {
     (void)clazz;
     return call_two_str_json(env, dbPath, jsonPath, yivacy_user_dict_merge_json);
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeUserOverridePage(
+    JNIEnv *env,
+    jclass clazz,
+    jstring dbPath,
+    jlong offset,
+    jint pageSize) {
+    (void)clazz;
+    if (!dbPath || offset < 0 || pageSize < 0 || pageSize > 255) {
+        return NULL;
+    }
+    const char *cDb = (*env)->GetStringUTFChars(env, dbPath, NULL);
+    char *outJson = cDb
+        ? yivacy_user_override_page(cDb, (uint64_t)offset, (uint8_t)pageSize)
+        : NULL;
+    if (cDb) (*env)->ReleaseStringUTFChars(env, dbPath, cDb);
+    return own_json_to_jbyte_array(env, outJson);
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeUserOverrideClear(
+    JNIEnv *env,
+    jclass clazz,
+    jstring dbPath,
+    jstring code,
+    jstring text) {
+    (void)clazz;
+    if (!dbPath || !code || !text) {
+        return NULL;
+    }
+    const char *cDb = (*env)->GetStringUTFChars(env, dbPath, NULL);
+    const char *cCode = cDb ? (*env)->GetStringUTFChars(env, code, NULL) : NULL;
+    const char *cText = cCode ? (*env)->GetStringUTFChars(env, text, NULL) : NULL;
+    char *outJson = cText ? yivacy_user_override_clear(cDb, cCode, cText) : NULL;
+    if (cDb) (*env)->ReleaseStringUTFChars(env, dbPath, cDb);
+    if (cCode) (*env)->ReleaseStringUTFChars(env, code, cCode);
+    if (cText) (*env)->ReleaseStringUTFChars(env, text, cText);
+    return own_json_to_jbyte_array(env, outJson);
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeUserOverrideClearAll(
+    JNIEnv *env,
+    jclass clazz,
+    jstring dbPath) {
+    (void)clazz;
+    if (!dbPath) {
+        return NULL;
+    }
+    const char *cDb = (*env)->GetStringUTFChars(env, dbPath, NULL);
+    char *outJson = cDb ? yivacy_user_override_clear_all(cDb) : NULL;
+    if (cDb) (*env)->ReleaseStringUTFChars(env, dbPath, cDb);
+    return own_json_to_jbyte_array(env, outJson);
 }

@@ -57,15 +57,31 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
         reloadUserDictionary("切换${layer.title}分页失败")
     }
 
+    fun setUserOverridePage(nextPage: Int) {
+        if (progress != null) return
+        userDictQuery = userDictQuery.copy(overridePage = nextPage.coerceAtLeast(0))
+        reloadUserDictionary("切换候选屏蔽与置顶分页失败")
+    }
+
     fun setUserDictionarySort(sort: UserDictionarySort) {
         if (progress != null || sort == userDictSort) return
-        userDictQuery = userDictQuery.copy(sort = sort, permanentPage = 0, frequencyPage = 0)
+        userDictQuery = userDictQuery.copy(
+            sort = sort,
+            permanentPage = 0,
+            frequencyPage = 0,
+            overridePage = 0,
+        )
         reloadUserDictionary("筛选用户词典失败")
     }
 
     fun setUserDictionarySearch(search: String) {
         if (progress != null || search == userDictSearch) return
-        userDictQuery = userDictQuery.copy(search = search, permanentPage = 0, frequencyPage = 0)
+        userDictQuery = userDictQuery.copy(
+            search = search,
+            permanentPage = 0,
+            frequencyPage = 0,
+            overridePage = 0,
+        )
         reloadUserDictionary("筛选用户词典失败")
     }
 
@@ -138,6 +154,16 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
             repository.clearUserDictionary(scope)
         }
 
+    fun deleteUserOverride(entry: CandidateOverrideEntry) =
+        perform("正在取消候选屏蔽或置顶…", "删除候选屏蔽或置顶失败") {
+            repository.deleteUserOverride(entry.code, entry.text)
+        }
+
+    fun clearUserOverrides() =
+        perform("正在清空候选屏蔽与置顶…", "清空候选屏蔽与置顶失败") {
+            repository.clearUserOverrides()
+        }
+
     fun dismissNotice() {
         notice = null
     }
@@ -158,6 +184,7 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
         userDictQuery = userDictQuery.copy(
             permanentPage = state.userDictionary.permanentPage.pageIndex,
             frequencyPage = state.userDictionary.frequencyPage.pageIndex,
+            overridePage = state.userDictionary.overrides.pageIndex,
         )
     }
 

@@ -55,6 +55,18 @@ internal object YivacyDictCompiler {
         nativeUserDictMergeJson(dbFile.absolutePath, jsonFile.absolutePath)
             .utf8OrError("导入用户数据备份未返回结果")
 
+    fun userOverridePage(dbFile: File, offset: Long, pageSize: Int): String =
+        nativeUserOverridePage(dbFile.absolutePath, offset, pageSize)
+            .utf8OrError("读取候选屏蔽与置顶未返回结果")
+
+    fun userOverrideClear(dbFile: File, code: String, text: String): String =
+        nativeUserOverrideClear(dbFile.absolutePath, code, text)
+            .utf8OrError("删除候选屏蔽与置顶未返回结果")
+
+    fun userOverrideClearAll(dbFile: File): String =
+        nativeUserOverrideClearAll(dbFile.absolutePath)
+            .utf8OrError("清空候选屏蔽与置顶未返回结果")
+
     @JvmStatic
     private external fun nativeCompileDirectory(
         srcDir: String,
@@ -107,4 +119,21 @@ internal object YivacyDictCompiler {
 
     @JvmStatic
     private external fun nativeUserDictMergeJson(dbPath: String, jsonPath: String): ByteArray?
+
+    @JvmStatic
+    private external fun nativeUserOverridePage(
+        dbPath: String,
+        offset: Long,
+        pageSize: Int,
+    ): ByteArray?
+
+    @JvmStatic
+    private external fun nativeUserOverrideClear(
+        dbPath: String,
+        code: String,
+        text: String,
+    ): ByteArray?
+
+    @JvmStatic
+    private external fun nativeUserOverrideClearAll(dbPath: String): ByteArray?
 }

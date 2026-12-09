@@ -709,7 +709,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict-compiler"
-version = "0.8.3"
+version = "0.9.0"
 dependencies = [
  "memmap2",
  "mimalloc",

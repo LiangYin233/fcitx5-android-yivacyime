@@ -42,6 +42,9 @@ struct QueryResultDeleter {
 struct BufferDeleter {
     void operator()(YivacyBuffer *ptr) const noexcept { yivacy_buffer_destroy(ptr); }
 };
+struct PredictionDeleter {
+    void operator()(YivacyPrediction *ptr) const noexcept { yivacy_prediction_destroy(ptr); }
+};
 
 using SnapshotPtr = std::unique_ptr<YivacySnapshot, SnapshotDeleter>;
 using EnginePtr = std::unique_ptr<YivacyEngine, EngineDeleter>;
@@ -50,6 +53,7 @@ using LearningStorePtr = std::unique_ptr<YivacyLearningStore, LearningStoreDelet
 using QueryPtr = std::unique_ptr<YivacyCandidateQuery, QueryDeleter>;
 using QueryResultPtr = std::unique_ptr<YivacyCandidateQueryResult, QueryResultDeleter>;
 using BufferPtr = std::unique_ptr<YivacyBuffer, BufferDeleter>;
+using PredictionPtr = std::unique_ptr<YivacyPrediction, PredictionDeleter>;
 
 struct FuzzyPinyinOptions {
     bool zh_z = false;

@@ -459,6 +459,57 @@ fn user_dict_clear_impl(db_path: &Path, scope: UserDictionaryClearScope) -> Resu
     Ok(json!({"ok": true}))
 }
 
+fn user_override_page_impl(
+    db_path: &Path,
+    offset: u64,
+    page_size: u8,
+) -> Result<Value, Value> {
+    if !db_path.is_file() {
+        return Ok(json!({"ok": true, "total_count": 0, "entries": []}));
+    }
+    let store = open_user_store(db_path)?;
+    let page = store
+        .override_page(offset, page_size)
+        .map_err(|err| error_json(format!("读取候选覆盖分页失败（{:?}）", err.code())))?;
+    Ok(json!({
+        "ok": true,
+        "total_count": page.total_count,
+        "entries": page.entries,
+    }))
+}
+
+fn user_override_clear_impl(
+    db_path: &Path,
+    code: String,
+    text: String,
+) -> Result<Value, Value> {
+    if !db_path.is_file() {
+        return Ok(json!({"ok": true}));
+    }
+    let store = open_user_store(db_path)?;
+    store
+        .clear_override(code, text)
+        .map_err(|err| error_json(format!("删除候选覆盖失败（{:?}）", err.code())))?;
+    store
+        .flush()
+        .map_err(|err| error_json(format!("保存用户词典失败（{:?}）", err.code())))?;
+    Ok(json!({"ok": true}))
+}
+
+fn user_override_clear_all_impl(db_path: &Path) -> Result<Value, Value> {
+    if !db_path.is_file() {
+        return Ok(json!({"ok": true}));
+    }
+    let store = open_user_store(db_path)?;
+    store
+        .clear_all_overrides()
+        .map_err(|err| error_json(format!("清空候选覆盖失败（{:?}）", err.code())))?;
+    store
+        .flush()
+        .map_err(|err| error_json(format!("保存用户词典失败（{:?}）", err.code())))?;
+    Ok(json!({"ok": true}))
+}
+
 fn user_dict_import_yaml_impl(
     db_path: &Path,
     dict_bin_path: Option<PathBuf>,
@@ -605,6 +656,53 @@ pub unsafe extern "C" fn yivacy_user_dict_clear(db_path: *const c_char, scope: u
         let path = unsafe { read_required_path(db_path) }.map_err(error_json)?;
         let scope = parse_clear_scope(scope)?;
         user_dict_clear_impl(&path, scope)
+    })
+}
+
+/// # Safety
+/// `db_path` must be a readable NUL-terminated UTF-8 path.
+#[no_mangle]
+pub unsafe extern "C" fn yivacy_user_override_page(
+    db_path: *const c_char,
+    offset: u64,
+    page_size: u8,
+) -> *mut c_char {
+    run_json_op("读取候选覆盖分页发生异常", || {
+        // SAFETY: Caller supplies NUL-terminated UTF-8 string.
+        let path = unsafe { read_required_path(db_path) }.map_err(error_json)?;
+        user_override_page_impl(&path, offset, page_size)
+    })
+}
+
+/// # Safety
+/// `db_path`, `code`, and `text` must be readable NUL-terminated UTF-8 strings.
+#[no_mangle]
+pub unsafe extern "C" fn yivacy_user_override_clear(
+    db_path: *const c_char,
+    code: *const c_char,
+    text: *const c_char,
+) -> *mut c_char {
+    run_json_op("删除候选覆盖发生异常", || {
+        // SAFETY: Caller supplies NUL-terminated UTF-8 strings.
+        let (path, code, text) = unsafe {
+            (
+                read_required_path(db_path).map_err(error_json)?,
+                read_required_str(code).map_err(error_json)?,
+                read_required_str(text).map_err(error_json)?,
+            )
+        };
+        user_override_clear_impl(&path, code, text)
+    })
+}
+
+/// # Safety
+/// `db_path` must be a readable NUL-terminated UTF-8 path.
+#[no_mangle]
+pub unsafe extern "C" fn yivacy_user_override_clear_all(db_path: *const c_char) -> *mut c_char {
+    run_json_op("清空候选覆盖发生异常", || {
+        // SAFETY: Caller supplies NUL-terminated UTF-8 string.
+        let path = unsafe { read_required_path(db_path) }.map_err(error_json)?;
+        user_override_clear_all_impl(&path)
     })
 }
 
@@ -930,6 +1028,36 @@ mod tests {
         assert_eq!(
             user_dict_counts_impl(&db_path).unwrap()["frequency_count"],
             1
+        );
+
+        // Candidate overrides are listed and cleared through the same store.
+        {
+            let store = open_user_store(&db_path).unwrap();
+            store
+                .set_override(
+                    "zizaoci".to_owned(),
+                    "自造词".to_owned(),
+                    yivacy_user::CandidateOverrideKind::Pinned,
+                    0,
+                )
+                .unwrap();
+            store.flush().unwrap();
+        }
+        let override_page = user_override_page_impl(&db_path, 0, 8).unwrap();
+        assert_eq!(override_page["total_count"], 1);
+        assert_eq!(override_page["entries"][0]["code"], "zizaoci");
+        assert_eq!(override_page["entries"][0]["text"], "自造词");
+        assert_eq!(override_page["entries"][0]["kind"], "pinned");
+        let cleared = user_override_clear_impl(
+            &db_path,
+            "zizaoci".to_owned(),
+            "自造词".to_owned(),
+        )
+        .unwrap();
+        assert_eq!(cleared["ok"], true);
+        assert_eq!(
+            user_override_page_impl(&db_path, 0, 8).unwrap()["total_count"],
+            0
         );
 
         // Verify WAL-mode live copy (user.db + user.db-wal without -shm) is readable.
