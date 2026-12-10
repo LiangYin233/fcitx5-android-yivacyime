@@ -112,6 +112,21 @@ uint32_t findCandidateIdByText(const YivacySnapshot *snap, const std::string &ne
     return 0;
 }
 
+bool candidateHasAttribute(const YivacySnapshot *snap,
+                           const std::string &text,
+                           uint32_t mask) {
+    const auto *view = yivacy_snapshot_view(snap);
+    if (!view || !view->candidates) {
+        return false;
+    }
+    for (size_t i = 0; i < view->candidate_count; ++i) {
+        if (view->candidates[i].text && std::string(view->candidates[i].text) == text) {
+            return (view->candidates[i].attributes_mask & mask) != 0;
+        }
+    }
+    return false;
+}
+
 yivacy::SnapshotPtr refreshSync(YivacySession *session) {
     YivacySnapshot *raw = nullptr;
     const uint32_t rc = yivacy_session_refresh_candidates(session, &raw);
@@ -782,6 +797,31 @@ int testCandidateActionsAndPredictions(const std::string &dictPath) {
             REQUIRE(resultView != nullptr);
             REQUIRE(std::string(resultView->code) == "nihao");
             REQUIRE(std::string(resultView->text) == "你好");
+            yivacy_candidate_action_result_destroy(rawResult);
+            snap = refreshSync(session.get());
+            REQUIRE(snap != nullptr);
+            REQUIRE(snapshotHasCandidateText(snap.get(), "你好"));
+            REQUIRE(candidateHasAttribute(snap.get(), "你好", YIVACY_CANDIDATE_ATTR_PINNED) ==
+                    (i == 0));
+            niHaoId = findCandidateIdByText(snap.get(), "你好", &foundNiHao);
+            REQUIRE(foundNiHao);
+        }
+
+        // Adjust count adds and removes stored usage without hiding the candidate.
+        {
+            YivacyCandidateActionResult *rawResult = nullptr;
+            REQUIRE(yivacy_session_candidate_adjust_count(session.get(), niHaoId, 1,
+                                                          &rawResult) == YIVACY_OK);
+            REQUIRE(rawResult != nullptr);
+            const auto *resultView = yivacy_candidate_action_result_view(rawResult);
+            REQUIRE(resultView != nullptr);
+            REQUIRE(std::string(resultView->code) == "nihao");
+            REQUIRE(std::string(resultView->text) == "你好");
+            yivacy_candidate_action_result_destroy(rawResult);
+
+            rawResult = nullptr;
+            REQUIRE(yivacy_session_candidate_adjust_count(session.get(), niHaoId, -1,
+                                                          &rawResult) == YIVACY_OK);
             yivacy_candidate_action_result_destroy(rawResult);
             snap = refreshSync(session.get());
             REQUIRE(snap != nullptr);

@@ -299,9 +299,12 @@ public:
         if (!word) {
             return {};
         }
+        const bool pinned = (word->attributesMask() & YIVACY_CANDIDATE_ATTR_PINNED) != 0;
         std::vector<fcitx::CandidateAction> actions;
         actions.push_back(makeAction(0, "屏蔽候选"));
-        actions.push_back(makeAction(1, "置顶候选"));
+        actions.push_back(makeAction(1, pinned ? "取消置顶候选" : "置顶候选"));
+        actions.push_back(makeAction(3, "提高词频"));
+        actions.push_back(makeAction(4, "降低词频"));
         if ((word->attributesMask() & YIVACY_CANDIDATE_ATTR_USER) != 0) {
             actions.push_back(makeAction(2, "删除用户词"));
         }
@@ -330,6 +333,12 @@ public:
             }
             action = YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY;
             break;
+        case 3:
+            addon_->adjustCandidateCount(ic_, word->candidateId(), 1);
+            return;
+        case 4:
+            addon_->adjustCandidateCount(ic_, word->candidateId(), -1);
+            return;
         default:
             return;
         }
@@ -1152,6 +1161,34 @@ void YivacyAddon::applyCandidateAction(fcitx::InputContext *ic,
     }
     if (rc != YIVACY_OK) {
         FCITX_WARN() << "yivacy_session_candidate_action failed: action=" << action
+                     << " code=" << rc;
+        return;
+    }
+    scheduleCandidateQuery(state);
+}
+
+void YivacyAddon::adjustCandidateCount(fcitx::InputContext *ic,
+                                       uint32_t candidateId,
+                                       int64_t delta) {
+    if (!ic || !learningStore_) {
+        return;
+    }
+    auto *state = ic->propertyFor(&factory_);
+    if (!state) {
+        return;
+    }
+    YivacySession *session = state->ensureSession();
+    if (!session) {
+        return;
+    }
+    YivacyCandidateActionResult *rawResult = nullptr;
+    const uint32_t rc =
+        yivacy_session_candidate_adjust_count(session, candidateId, delta, &rawResult);
+    if (rawResult) {
+        yivacy_candidate_action_result_destroy(rawResult);
+    }
+    if (rc != YIVACY_OK) {
+        FCITX_WARN() << "yivacy_session_candidate_adjust_count failed: delta=" << delta
                      << " code=" << rc;
         return;
     }

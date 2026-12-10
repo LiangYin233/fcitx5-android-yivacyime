@@ -515,7 +515,7 @@ private fun CandidateOverrideCard(
 ) {
     val pageCount = if (page.totalCount <= 0) 0 else ((page.totalCount - 1) / USER_DICT_PAGE_SIZE + 1).toInt()
     SectionCard("候选屏蔽与置顶") {
-        SupportingText("在输入法候选词上长按可选择屏蔽或置顶；屏蔽的候选不再出现，置顶的候选排在最前。")
+        SupportingText("在输入法候选词上长按可选择屏蔽、置顶或提高/降低词频；屏蔽的候选不再出现，置顶的候选排在最前。")
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,

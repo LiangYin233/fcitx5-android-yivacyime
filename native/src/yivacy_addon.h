@@ -165,6 +165,7 @@ public:
 
     void selectCandidateById(fcitx::InputContext *ic, uint32_t candidateId);
     void applyCandidateAction(fcitx::InputContext *ic, uint32_t candidateId, uint32_t action);
+    void adjustCandidateCount(fcitx::InputContext *ic, uint32_t candidateId, int64_t delta);
     void requestPredictions(fcitx::InputContext *ic, const std::string &committedSuffix);
     void selectPrediction(fcitx::InputContext *ic, const std::string &text);
     void scheduleCandidateQuery(YivacyState *state);
