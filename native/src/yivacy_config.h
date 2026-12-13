@@ -79,22 +79,28 @@ enum class InterruptCommitOption {
     FirstCandidate = 2,
 };
 
+struct InterruptCommitMeta {
+    const char *configName;
+    const char *label;
+};
+
 inline constexpr size_t kInterruptCommitCount = 3;
-inline constexpr const char *kInterruptCommitNames[kInterruptCommitCount] = {
-    "None", "Pinyin", "FirstCandidate"};
-inline constexpr const char *kInterruptCommitLabels[kInterruptCommitCount] = {
-    "不上屏", "上屏拼音", "上屏第一个选项"};
+inline constexpr InterruptCommitMeta kInterruptCommits[kInterruptCommitCount] = {
+    {"None", "不上屏"},
+    {"Pinyin", "上屏拼音"},
+    {"FirstCandidate", "上屏第一个选项"},
+};
 
 inline void marshallOption(fcitx::RawConfig &config,
                            const InterruptCommitOption value) {
-    config = kInterruptCommitNames[static_cast<size_t>(value)];
+    config = kInterruptCommits[static_cast<size_t>(value)].configName;
 }
 
 inline bool unmarshallOption(InterruptCommitOption &value,
                              const fcitx::RawConfig &config,
                              bool /*partial*/) {
     for (size_t i = 0; i < kInterruptCommitCount; ++i) {
-        if (config.value() == kInterruptCommitNames[i]) {
+        if (config.value() == kInterruptCommits[i].configName) {
             value = static_cast<InterruptCommitOption>(i);
             return true;
         }
@@ -104,7 +110,7 @@ inline bool unmarshallOption(InterruptCommitOption &value,
 
 inline void dumpDescriptionHelper(fcitx::RawConfig &config, InterruptCommitOption *) {
     for (size_t i = 0; i < kInterruptCommitCount; ++i) {
-        config.setValueByPath("Enum/" + std::to_string(i), kInterruptCommitNames[i]);
+        config.setValueByPath("Enum/" + std::to_string(i), kInterruptCommits[i].configName);
     }
 }
 
@@ -113,7 +119,7 @@ struct InterruptCommitOptionAnnotation {
     bool skipSave() const { return false; }
     void dumpDescription(fcitx::RawConfig &config) const {
         for (size_t i = 0; i < kInterruptCommitCount; ++i) {
-            config.setValueByPath("EnumI18n/" + std::to_string(i), kInterruptCommitLabels[i]);
+            config.setValueByPath("EnumI18n/" + std::to_string(i), kInterruptCommits[i].label);
         }
     }
 };

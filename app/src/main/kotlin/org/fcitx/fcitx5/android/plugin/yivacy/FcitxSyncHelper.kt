@@ -73,39 +73,62 @@ internal object FcitxSyncHelper {
             .edit().putString(KEY_TREE_URI, uri.toString()).apply()
     }
 
-    fun syncFileToFcitx(
-        context: Context,
-        treeUri: Uri,
-        localFile: File,
-        remoteName: String = localFile.name,
-    ) {
-        if (!localFile.isFile) throw IOException("本地文件不存在：${localFile.name}")
-        val resolver = context.contentResolver
-        val yivacyDir = resolveYivacyDataDir(resolver, treeUri, createIfMissing = true)
-            ?: throw IOException("无法在已授权目录中创建 data/yivacy 目录")
-        val existing = findChildDocument(resolver, treeUri, yivacyDir, remoteName)
-        val target = existing?.takeUnless { deleteDocument(resolver, it) }
-            ?: DocumentsContract.createDocument(resolver, yivacyDir, "application/octet-stream", remoteName)
-            ?: throw IOException("无法创建目标文件：$remoteName")
+    fun dataFiles(context: Context, treeUri: Uri): DataFiles =
+        DataFiles(context.contentResolver, treeUri)
 
-        localFile.inputStream().use { input ->
-            val output = resolver.openOutputStream(target, "wt")
-                ?: throw IOException("无法打开目标输出流：$remoteName")
-            output.use { input.copyTo(it, IO_BUFFER_SIZE) }
+    // Keep the URI only for the operation, and look up files again before changing them.
+    internal class DataFiles(private val resolver: ContentResolver, private val treeUri: Uri) {
+        private var directory: Uri? = null
+
+        private fun resolve(create: Boolean): Uri? =
+            directory ?: resolveYivacyDataDir(resolver, treeUri, create).also { directory = it }
+
+        fun sync(localFile: File, remoteName: String = localFile.name) {
+            if (!localFile.isFile) throw IOException("本地文件不存在：${localFile.name}")
+            val yivacyDir = resolve(create = true)
+                ?: throw IOException("无法在已授权目录中创建 data/yivacy 目录")
+            val existing = findChildDocument(resolver, treeUri, yivacyDir, remoteName)
+            val target = existing?.takeUnless { deleteDocument(resolver, it) }
+                ?: DocumentsContract.createDocument(resolver, yivacyDir, "application/octet-stream", remoteName)
+                ?: throw IOException("无法创建目标文件：$remoteName")
+
+            localFile.inputStream().use { input ->
+                val output = resolver.openOutputStream(target, "wt")
+                    ?: throw IOException("无法打开目标输出流：$remoteName")
+                output.use { input.copyTo(it, IO_BUFFER_SIZE) }
+            }
+        }
+
+        fun copyUserDatabase(destination: File): Boolean {
+            val directory = resolve(create = false) ?: return false
+            val files = mutableMapOf<String, Uri>()
+            forEachChild(resolver, treeUri, directory) { name, id ->
+                if (name == USER_DB_PENDING_NAME || name == USER_DB_NAME || name == USER_DB_WAL_NAME) {
+                    files.getOrPut(name) { DocumentsContract.buildDocumentUriUsingTree(treeUri, id) }
+                }
+            }
+            val source = if (USER_DB_PENDING_NAME in files) USER_DB_PENDING_NAME else USER_DB_NAME
+            val db = files[source] ?: return false
+            copyDocument(resolver, db, source, File(destination, USER_DB_NAME))
+            if (source == USER_DB_NAME) {
+                files[USER_DB_WAL_NAME]?.let { wal ->
+                    copyDocument(resolver, wal, USER_DB_WAL_NAME, File(destination, USER_DB_WAL_NAME))
+                }
+            }
+            return true
+        }
+
+        fun delete(remoteName: String) {
+            val directory = resolve(create = false) ?: return
+            val target = findChildDocument(resolver, treeUri, directory, remoteName) ?: return
+            if (!DocumentsContract.deleteDocument(resolver, target)) {
+                throw IOException("无法删除 Fcitx5 中的文件：$remoteName")
+            }
         }
     }
 
-    fun copyFileFromFcitx(
-        context: Context,
-        treeUri: Uri,
-        remoteName: String,
-        destination: File,
-    ): Boolean {
-        val resolver = context.contentResolver
-        val directory = resolveYivacyDataDir(resolver, treeUri, createIfMissing = false) ?: return false
-        val target = findChildDocument(resolver, treeUri, directory, remoteName) ?: return false
+    private fun copyDocument(resolver: ContentResolver, target: Uri, remoteName: String, destination: File) {
         val parent = checkNotNull(destination.parentFile)
-        parent.mkdirs()
         val temp = File(parent, ".${destination.name}.pull.tmp")
         try {
             val input = resolver.openInputStream(target)
@@ -114,18 +137,8 @@ internal object FcitxSyncHelper {
                 temp.outputStream().use { dst -> src.copyTo(dst, IO_BUFFER_SIZE) }
             }
             android.system.Os.rename(temp.absolutePath, destination.absolutePath)
-            return true
         } finally {
             temp.delete()
-        }
-    }
-
-    fun deleteFileInFcitx(context: Context, treeUri: Uri, remoteName: String) {
-        val resolver = context.contentResolver
-        val directory = resolveYivacyDataDir(resolver, treeUri, createIfMissing = false) ?: return
-        val target = findChildDocument(resolver, treeUri, directory, remoteName) ?: return
-        if (!DocumentsContract.deleteDocument(resolver, target)) {
-            throw IOException("无法删除 Fcitx5 中的文件：$remoteName")
         }
     }
 
@@ -182,18 +195,27 @@ internal object FcitxSyncHelper {
         parent: Uri,
         displayName: String,
     ): Uri? {
+        forEachChild(resolver, treeUri, parent) { name, id ->
+            if (name == displayName) return DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
+        }
+        return null
+    }
+
+    private inline fun forEachChild(
+        resolver: ContentResolver,
+        treeUri: Uri,
+        parent: Uri,
+        visit: (name: String, id: String) -> Unit,
+    ) {
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, DocumentsContract.getDocumentId(parent))
         val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME)
         val cursor = resolver.query(children, columns, null, null, null)
             ?: throw IOException("无法读取 Fcitx5 目录")
         cursor.use {
             while (it.moveToNext()) {
-                if (it.getString(1) == displayName) {
-                    return DocumentsContract.buildDocumentUriUsingTree(treeUri, it.getString(0))
-                }
+                visit(it.getString(1), it.getString(0))
             }
         }
-        return null
     }
 
     private fun queryDisplayName(resolver: ContentResolver, document: Uri): String? =

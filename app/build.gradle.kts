@@ -1,4 +1,15 @@
+import groovy.json.JsonOutput
 import java.security.MessageDigest
+import javax.inject.Inject
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.FileSystemOperations
+import org.gradle.api.tasks.CacheableTask
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -30,8 +41,8 @@ android {
         applicationId = "org.fcitx.fcitx5.android.plugin.yivacy"
         minSdk = if (enableReranker) 24 else 23
         targetSdk = 36
-        versionCode = 23
-        versionName = "0.11.0"
+        versionCode = 24
+        versionName = "0.11.1"
 
         @Suppress("UnstableApiUsage")
         externalNativeBuild {
@@ -120,6 +131,11 @@ android {
         }
     }
 
+    // Package the filtered tree produced below, not historical in-place outputs.
+    sourceSets.named("main") {
+        assets.setSrcDirs(emptyList<String>())
+    }
+
     packaging {
         jniLibs {
             useLegacyPackaging = true
@@ -138,6 +154,7 @@ kotlin {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation(platform("androidx.compose:compose-bom:2025.05.01"))
     implementation("androidx.compose.ui:ui")
@@ -149,82 +166,86 @@ dependencies {
     }
 }
 
-val assetsDir = layout.projectDirectory.dir("src/main/assets").asFile
-val yivacyShareDir = File(assetsDir, "usr/share/fcitx5/yivacy")
+@CacheableTask
+abstract class GenerateYivacyAssets @Inject constructor(
+    private val fileSystem: FileSystemOperations,
+) : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val staticAssets: ConfigurableFileCollection
 
-val stageYivacyAssets by tasks.registering {
-    group = "yivacy"
-    description = "Stage optional reranker assets into plugin assets without built-in dictionary"
-    doLast {
-        yivacyShareDir.mkdirs()
-        val staleDict = File(yivacyShareDir, "dictionary.bin")
-        if (staleDict.exists()) {
-            staleDict.delete()
-            logger.lifecycle("Removed stale built-in dictionary: ${staleDict.absolutePath}")
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val rerankerAssets: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val target = outputDir.get().asFile
+        rerankerAssets.files.forEach { asset ->
+            check(asset.isFile) { "Missing reranker asset: ${asset.absolutePath}" }
         }
-
-        val rerankerDestDir = File(yivacyShareDir, "reranker")
-        if (enableReranker) {
-            val rerankerSrcDir = rootProject.file("third_party/yivacy-ime/assets/reranker")
-            val files = listOf("yivacyime_lm_v2.int8.onnx", "tokenizer.json", "reranker.json")
-            rerankerDestDir.mkdirs()
-            files.forEach { name ->
-                val src = File(rerankerSrcDir, name)
-                if (!src.isFile) {
-                    throw GradleException("Missing reranker asset: ${src.absolutePath}")
-                }
-                src.copyTo(File(rerankerDestDir, name), overwrite = true)
+        fileSystem.sync {
+            into(target)
+            includeEmptyDirs = false
+            from(staticAssets)
+            from(rerankerAssets) {
+                into("usr/share/fcitx5/yivacy/reranker")
             }
-            logger.lifecycle("Staged ONNX reranker assets from ${rerankerSrcDir.absolutePath}")
-        } else if (rerankerDestDir.exists()) {
-            rerankerDestDir.deleteRecursively()
         }
+
+        val digest = MessageDigest.getInstance("SHA-256")
+        fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
+        val entries = sortedMapOf<String, String>()
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        target.walkTopDown().filter { it != target }.forEach { file ->
+            val name = file.relativeTo(target).invariantSeparatorsPath
+            entries[name] = if (file.isDirectory) "" else {
+                file.inputStream().use { input ->
+                    while (true) {
+                        val size = input.read(buffer)
+                        if (size < 0) break
+                        digest.update(buffer, 0, size)
+                    }
+                }
+                hex(digest.digest())
+            }
+        }
+        val topInput = entries.entries.joinToString(", ") { it.key + it.value }
+        val descriptor = mapOf(
+            "sha256" to hex(digest.digest(topInput.toByteArray(Charsets.UTF_8))),
+            "files" to entries,
+            "symlinks" to emptyMap<String, String>(),
+        )
+        File(target, "descriptor.json").writeText(JsonOutput.toJson(descriptor), Charsets.UTF_8)
     }
 }
 
-val generateDataDescriptor by tasks.registering {
+val generateYivacyAssets by tasks.registering(GenerateYivacyAssets::class) {
     group = "yivacy"
-    description = "Generate fcitx5-android assets/descriptor.json"
-    dependsOn(stageYivacyAssets)
-    doLast {
-        val descriptorFile = File(assetsDir, "descriptor.json")
-        val md = MessageDigest.getInstance("SHA-256")
-        fun sha256Hex(bytes: ByteArray): String =
-            md.digest(bytes).joinToString("") { "%02x".format(it) }
-
-        val filesMap = sortedMapOf<String, String>()
-        assetsDir.walkTopDown().forEach { f ->
-            if (f == assetsDir || f == descriptorFile) return@forEach
-            val rel = f.relativeTo(assetsDir).path.replace(File.separatorChar, '/')
-            if (f.isDirectory) {
-                filesMap[rel] = ""
-            } else if (f.isFile) {
-                filesMap[rel] = sha256Hex(f.readBytes())
-                // Ensure all parent dirs are recorded with ""
-                var p = File(rel).parentFile
-                while (p != null) {
-                    val pRel = p.path.replace(File.separatorChar, '/')
-                    filesMap.putIfAbsent(pRel, "")
-                    p = p.parentFile
-                }
-            }
-        }
-        val topHashInput = filesMap.entries.joinToString(", ") { it.key + it.value }
-        val topHash = sha256Hex(topHashInput.toByteArray(Charsets.UTF_8))
-        fun jsonStr(s: String): String =
-            "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
-        val filesJson = filesMap.entries.joinToString(",") { (k, v) ->
-            "${jsonStr(k)}:${jsonStr(v)}"
-        }
-        val descriptorJson =
-            """{"sha256":${jsonStr(topHash)},"files":{$filesJson},"symlinks":{}}"""
-        descriptorFile.writeText(descriptorJson, Charsets.UTF_8)
-        logger.lifecycle("Generated ${descriptorFile.absolutePath} with ${filesMap.size} entries")
+    description = "Generate the packaged Fcitx5 assets and their descriptor"
+    staticAssets.from(fileTree("src/main/assets") {
+        exclude("descriptor.json", "usr/share/fcitx5/yivacy/dictionary.bin")
+        // These outputs were generated in src/main/assets by older builds.
+        exclude(
+            "usr/share/fcitx5/yivacy/reranker/yivacyime_lm_v2.int8.onnx",
+            "usr/share/fcitx5/yivacy/reranker/tokenizer.json",
+            "usr/share/fcitx5/yivacy/reranker/reranker.json",
+        )
+    })
+    if (enableReranker) {
+        val modelDir = rootProject.layout.projectDirectory.dir("third_party/yivacy-ime/assets/reranker")
+        rerankerAssets.from(
+            modelDir.file("yivacyime_lm_v2.int8.onnx"),
+            modelDir.file("tokenizer.json"),
+            modelDir.file("reranker.json"),
+        )
     }
+    outputDir.set(layout.buildDirectory.dir("generated/assets/generateYivacyAssets"))
 }
 
-tasks.configureEach {
-    if (name.startsWith("merge") && name.endsWith("Assets")) {
-        dependsOn(generateDataDescriptor)
-    }
+androidComponents.onVariants { variant ->
+    variant.sources.assets?.addGeneratedSourceDirectory(generateYivacyAssets, GenerateYivacyAssets::outputDir)
 }

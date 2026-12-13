@@ -1,13 +1,14 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <condition_variable>
-#include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 
 #include "yivacy_ffi.h"
@@ -136,6 +137,17 @@ bool validateRerankerAssets(const std::string &rerankerDir,
 /// Opens a learning store at dbPath (creating parent directories if needed).
 LearningStorePtr openLearningStore(const std::string &dbPath, uint32_t *errorCodeOut = nullptr);
 
+bool hasReadyPendingUserDb(const std::filesystem::path &userDir);
+
+struct PendingUserDbResult {
+    bool applied = false;
+    std::error_code error; // If applied, the rename succeeded but its durability sync failed.
+};
+
+/// Install user.db.pending by atomic rename. All learning-store handles must already be closed.
+/// A nonempty WAL or journal is never unlinked, even if installing the pending file fails.
+PendingUserDbResult applyPendingUserDb(const std::filesystem::path &userDir);
+
 /// Opens a YivacyEngine using yivacy_engine_open_options_init and safe reranker pre-flight checks.
 EngineOpenResult openYivacyEngine(const EngineOpenSpec &spec);
 
@@ -152,7 +164,7 @@ class CandidateWorker {
 public:
     struct Job {
         QueryTicket ticket;
-        YivacyCandidateQuery *query = nullptr; // owned until yivacy_query_run or destroy
+        QueryPtr query;
     };
 
     using CompletionCallback =
@@ -170,6 +182,10 @@ public:
     /// Drops any pending unstarted query without touching an in-flight query (already owned by worker).
     void clearPending();
 
+    /// Waits for dropped/cancelled work to release the engine before maintenance.
+    /// Completion callbacks may still be dispatched; they don't own an engine.
+    void waitUntilIdle();
+
     /// Stops the worker thread cleanly and destroys any unstarted pending query.
     void shutdown();
 
@@ -180,7 +196,8 @@ private:
     std::mutex mutex_;
     std::condition_variable cv_;
     bool stopping_ = false;
-    std::optional<Job> pending_;
+    bool runningQuery_ = false;
+    Job pending_; // An empty query means there is no pending job.
     std::thread thread_;
 };
 

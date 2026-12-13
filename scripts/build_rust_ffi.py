@@ -58,6 +58,15 @@ def run(cmd: list[str], env: dict[str, str], cwd: Path) -> None:
     subprocess.run(cmd, env=env, cwd=cwd, check=True)
 
 
+def stage_staticlib(source: Path, dest_dir: Path) -> None:
+    if not source.is_file():
+        raise FileNotFoundError(f"Expected staticlib not found: {source}")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / source.name
+    shutil.copy2(source, dest)
+    print(f"Staged {dest} ({dest.stat().st_size} bytes)")
+
+
 def build_android(
     root: Path,
     abis: list[str],
@@ -65,11 +74,8 @@ def build_android(
     ndk_path: str,
     platform_level: int,
 ) -> None:
-    manifest = root / "third_party" / "yivacy-ime" / "packages" / "engine" / "Cargo.toml"
-    target_root = root / "third_party" / "yivacy-ime" / "packages" / "engine" / "target"
-    out_root = root / "build" / "rust-ffi"
-    out_root.mkdir(parents=True, exist_ok=True)
-
+    engine_dir = root / "third_party" / "yivacy-ime" / "packages" / "engine"
+    dict_compiler_dir = root / "native" / "dict_compiler"
     env = os.environ.copy()
     env["ANDROID_NDK_HOME"] = ndk_path
     env["ANDROID_NDK_ROOT"] = ndk_path
@@ -79,61 +85,25 @@ def build_android(
         if abi not in ABI_TO_TRIPLE:
             raise ValueError(f"Unsupported ABI: {abi}")
         triple = ABI_TO_TRIPLE[abi]
-        engine_dir = manifest.parent
-        cmd = [
-            "cargo",
-            f"+{RUST_TOOLCHAIN}",
-            "ndk",
-            "-t",
-            abi,
-            "--platform",
-            str(platform_level),
-            "build",
-            "-p",
-            "yivacy-ffi",
-            "--release",
-            *feature_flags,
+        dest_dir = root / "build" / "rust-ffi" / abi
+        release = Path("target") / triple / "release"
+        cargo_ndk = [
+            "cargo", f"+{RUST_TOOLCHAIN}", "ndk", "-t", abi,
+            "--platform", str(platform_level), "build",
         ]
-        run(cmd, env=env, cwd=engine_dir)
-
-        built_lib = target_root / triple / "release" / "libyivacy_ffi.a"
-        if not built_lib.exists():
-            raise FileNotFoundError(f"Expected staticlib not found: {built_lib}")
-        dest_dir = out_root / abi
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        dest_lib = dest_dir / "libyivacy_ffi.a"
-        shutil.copy2(built_lib, dest_lib)
-        print(f"Staged {dest_lib} ({dest_lib.stat().st_size} bytes)")
-
-        dict_compiler_dir = root / "native" / "dict_compiler"
-        dict_cmd = [
-            "cargo",
-            f"+{RUST_TOOLCHAIN}",
-            "ndk",
-            "-t",
-            abi,
-            "--platform",
-            str(platform_level),
-            "build",
-            "--release",
-        ]
-        run(dict_cmd, env=env, cwd=dict_compiler_dir)
-
-        built_dict_lib = (
-            dict_compiler_dir / "target" / triple / "release" / "libyivacy_dict_compiler.a"
+        run(
+            [*cargo_ndk, "-p", "yivacy-ffi", "--release", *feature_flags],
+            env=env,
+            cwd=engine_dir,
         )
-        if not built_dict_lib.exists():
-            raise FileNotFoundError(f"Expected staticlib not found: {built_dict_lib}")
-        dest_dict_lib = dest_dir / "libyivacy_dict_compiler.a"
-        shutil.copy2(built_dict_lib, dest_dict_lib)
-        print(f"Staged {dest_dict_lib} ({dest_dict_lib.stat().st_size} bytes)")
+        stage_staticlib(engine_dir / release / "libyivacy_ffi.a", dest_dir)
+
+        run([*cargo_ndk, "--release"], env=env, cwd=dict_compiler_dir)
+        stage_staticlib(dict_compiler_dir / release / "libyivacy_dict_compiler.a", dest_dir)
 
 
 def build_host(root: Path, feature_mode: str) -> None:
     manifest = root / "third_party" / "yivacy-ime" / "packages" / "engine" / "Cargo.toml"
-    target_root = root / "third_party" / "yivacy-ime" / "packages" / "engine" / "target"
-    out_dir = root / "build" / "rust-ffi" / "host"
-    out_dir.mkdir(parents=True, exist_ok=True)
 
     feature_flags = FEATURES_MAP[feature_mode]
     cmd = [
@@ -150,12 +120,10 @@ def build_host(root: Path, feature_mode: str) -> None:
     run(cmd, env=os.environ.copy(), cwd=root)
 
     lib_name = "yivacy_ffi.lib" if platform.system() == "Windows" else "libyivacy_ffi.a"
-    built_lib = target_root / "release" / lib_name
-    if not built_lib.exists():
-        raise FileNotFoundError(f"Expected host staticlib not found: {built_lib}")
-    dest_lib = out_dir / lib_name
-    shutil.copy2(built_lib, dest_lib)
-    print(f"Staged {dest_lib} ({dest_lib.stat().st_size} bytes)")
+    stage_staticlib(
+        manifest.parent / "target" / "release" / lib_name,
+        root / "build" / "rust-ffi" / "host",
+    )
 
 
 def main() -> int:

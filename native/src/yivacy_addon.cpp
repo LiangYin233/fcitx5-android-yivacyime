@@ -6,6 +6,7 @@
 #include <chrono>
 #include <filesystem>
 #include <limits>
+#include <utility>
 
 #include <dlfcn.h>
 
@@ -45,22 +46,12 @@ uint64_t nextSessionToken() {
     return ++counter;
 }
 
-SnapshotPtr captureSessionSnapshot(YivacySession *session,
-                                   const YivacySnapshotView **viewOut) {
-    *viewOut = nullptr;
-    if (!session) {
-        return nullptr;
-    }
+SnapshotPtr captureSessionSnapshot(YivacySession *session) {
     YivacySnapshot *raw = nullptr;
-    if (yivacy_session_snapshot(session, &raw) != YIVACY_OK || !raw) {
+    if (!session || yivacy_session_snapshot(session, &raw) != YIVACY_OK) {
         return nullptr;
     }
-    SnapshotPtr snap(raw);
-    *viewOut = yivacy_snapshot_view(snap.get());
-    if (!*viewOut) {
-        return nullptr;
-    }
-    return snap;
+    return SnapshotPtr(raw);
 }
 
 // True when the preedit has entered the engine's `uu` extension namespace,
@@ -88,35 +79,76 @@ void commitComposition(YivacyState *state) {
     YivacySnapshot *raw = nullptr;
     if (yivacy_session_commit(state->session(), &raw) == YIVACY_OK && raw) {
         SnapshotPtr snap(raw);
-        state->renderSnapshot(snap.get(), true);
+        state->renderSnapshot(yivacy_snapshot_view(snap.get()), true);
     }
+}
+
+template <typename List = fcitx::CommonCandidateList, typename... Args>
+std::unique_ptr<List> makeCandidateList(Args &&...args) {
+    auto list = std::make_unique<List>(std::forward<Args>(args)...);
+    list->setPageSize(9);
+    list->setSelectionKey(fcitx::Key::keyListFromString("1 2 3 4 5 6 7 8 9"));
+    list->setLayoutHint(fcitx::CandidateLayoutHint::Horizontal);
+    list->setCursorIncludeUnselected(false);
+    return list;
 }
 
 bool handleCandidateListKey(fcitx::InputContext *ic,
                             const fcitx::Key &key,
-                            const std::shared_ptr<fcitx::CandidateList> &candidateList,
-                            bool inExtensionMode) {
-    if (!candidateList || candidateList->empty()) {
-        return false;
+                            fcitx::CandidateList *list,
+                            bool inExtensionMode,
+                            YivacyState *state) {
+    const bool hasCandidates = list && !list->empty();
+    if (key.check(FcitxKey_space)) {
+        if (hasCandidates) {
+            const int cursor = list->cursorIndex();
+            list->candidate(cursor >= 0 && cursor < list->size() ? cursor : 0).select(ic);
+        } else {
+            commitComposition(state);
+        }
+        return true;
     }
-    if (key.check(FcitxKey_Up)) {
-        if (auto *movable = candidateList->toCursorMovable()) {
-            movable->prevCandidate();
+
+    const bool tab = key.check(FcitxKey_Tab);
+    const bool pageUp = key.check(FcitxKey_Page_Up);
+    const bool pageDown = key.check(FcitxKey_Page_Down);
+    if (tab || pageUp || pageDown) {
+        if (hasCandidates) {
+            if (tab) {
+                if (auto *movable = list->toCursorMovable()) {
+                    movable->nextCandidate();
+                }
+            } else if (auto *pageable = list->toPageable()) {
+                if (pageUp && pageable->hasPrev()) {
+                    pageable->prev();
+                } else if (pageDown && pageable->hasNext()) {
+                    pageable->next();
+                }
+            }
             ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
         }
         return true;
     }
-    if (key.check(FcitxKey_Down)) {
-        if (auto *movable = candidateList->toCursorMovable()) {
-            movable->nextCandidate();
+
+    if (!hasCandidates) {
+        return false;
+    }
+    const bool up = key.check(FcitxKey_Up);
+    if (up || key.check(FcitxKey_Down)) {
+        if (auto *movable = list->toCursorMovable()) {
+            if (up) {
+                movable->prevCandidate();
+            } else {
+                movable->nextCandidate();
+            }
             ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
         }
         return true;
     }
     if (!inExtensionMode && key.isDigit()) {
         const int idx = key.digitSelection();
-        if (idx >= 0 && idx < candidateList->size()) {
-            candidateList->candidate(idx).select(ic);
+        if (idx >= 0 && idx < list->size()) {
+            list->candidate(idx).select(ic);
             return true;
         }
     }
@@ -158,12 +190,14 @@ FileSignature inspectFileSignature(const std::filesystem::path &path) {
     if (path.empty()) {
         return sig;
     }
+    // Keep the located path for the engine's existing open/fallback logic even
+    // if stat fails or the file changes between locating and inspecting it.
+    sig.path = path.string();
     std::error_code ec;
-    if (!std::filesystem::exists(path, ec) || !std::filesystem::is_regular_file(path, ec)) {
+    if (!std::filesystem::is_regular_file(path, ec)) {
         return sig;
     }
     sig.exists = true;
-    sig.path = path.string();
     sig.size = std::filesystem::file_size(path, ec);
     if (ec) {
         sig.size = 0;
@@ -212,39 +246,6 @@ std::filesystem::path resolveUserYivacyDir() {
     return userPkgDir.empty() ? std::filesystem::path{} : (userPkgDir / "yivacy");
 }
 
-bool hasReadyPendingUserDb(const std::filesystem::path &userYivacyDir) {
-    if (userYivacyDir.empty()) {
-        return false;
-    }
-    const auto pendingPath = userYivacyDir / "user.db.pending";
-    std::error_code ec;
-    if (!std::filesystem::exists(pendingPath, ec) ||
-        !std::filesystem::is_regular_file(pendingPath, ec)) {
-        return false;
-    }
-    const auto size = std::filesystem::file_size(pendingPath, ec);
-    return !ec && size >= 100;
-}
-
-void applyPendingUserDb(const std::filesystem::path &userYivacyDir) {
-    if (!hasReadyPendingUserDb(userYivacyDir)) {
-        return;
-    }
-    const auto pendingPath = userYivacyDir / "user.db.pending";
-    const auto dbPath = userYivacyDir / "user.db";
-    std::error_code ec;
-    std::filesystem::remove(userYivacyDir / "user.db-wal", ec);
-    std::filesystem::remove(userYivacyDir / "user.db-shm", ec);
-    std::filesystem::remove(dbPath, ec);
-    std::filesystem::rename(pendingPath, dbPath, ec);
-    if (ec) {
-        FCITX_WARN() << "Failed to apply pending Yivacy user dictionary database: "
-                     << ec.message();
-    } else {
-        FCITX_INFO() << "Applied pending Yivacy user dictionary database: " << dbPath.string();
-    }
-}
-
 const char *kOpenCCActionNames[kOpenCCProfileCount] = {
     "yivacy-opencc-unchanged",
     "yivacy-opencc-s2t",
@@ -270,18 +271,27 @@ std::string extractSurroundingPrefix(const fcitx::SurroundingText &st, size_t ma
 
 class YivacyPredictionWord final : public fcitx::CandidateWord {
 public:
-    YivacyPredictionWord(YivacyAddon *addon, std::string text)
-        : fcitx::CandidateWord(fcitx::Text(text)), addon_(addon), text_(std::move(text)) {}
+    YivacyPredictionWord(YivacyAddon *addon, const char *text)
+        : fcitx::CandidateWord(fcitx::Text(text)), addon_(addon) {}
 
     void select(fcitx::InputContext *inputContext) const override {
         if (addon_ && inputContext) {
-            addon_->selectPrediction(inputContext, text_);
+            addon_->selectPrediction(inputContext, *this);
         }
     }
 
 private:
     YivacyAddon *addon_;
-    std::string text_;
+};
+
+class YivacyPredictionList final : public fcitx::CommonCandidateList {
+public:
+    explicit YivacyPredictionList(std::string context) : context_(std::move(context)) {}
+
+    const std::string &context() const noexcept { return context_; }
+
+private:
+    std::string context_;
 };
 
 class YivacyActionableCandidateList final : public fcitx::ActionableCandidateList {
@@ -358,12 +368,7 @@ private:
             return nullptr;
         }
         const auto *word = dynamic_cast<const YivacyCandidateWord *>(&candidate);
-        if (!word || word->code().empty() ||
-            (word->attributesMask() & YIVACY_CANDIDATE_ATTR_CORRECTION) != 0 ||
-            word->source() == YIVACY_CANDIDATE_SOURCE_GENERATED) {
-            return nullptr;
-        }
-        return word;
+        return word && word->actionable() ? word : nullptr;
     }
 
     YivacyAddon *addon_;
@@ -373,18 +378,15 @@ private:
 } // namespace
 
 YivacyCandidateWord::YivacyCandidateWord(YivacyAddon *addon,
-                                         uint32_t candidateId,
-                                         std::string text,
-                                         std::string code,
-                                         uint32_t attributesMask,
-                                         uint32_t source,
+                                         const YivacyCandidateView &candidate,
                                          const char *annotation)
-    : fcitx::CandidateWord(fcitx::Text(std::move(text))),
+    : fcitx::CandidateWord(fcitx::Text(candidate.text ? candidate.text : "")),
       addon_(addon),
-      candidateId_(candidateId),
-      code_(std::move(code)),
-      attributesMask_(attributesMask),
-      source_(source) {
+      candidateId_(candidate.id),
+      attributesMask_(candidate.attributes_mask),
+      actionable_(candidate.code && candidate.code[0] != '\0' &&
+                  !(attributesMask_ & YIVACY_CANDIDATE_ATTR_CORRECTION) &&
+                  candidate.source != YIVACY_CANDIDATE_SOURCE_GENERATED) {
     if (annotation && annotation[0] != '\0') {
         setComment(fcitx::Text(annotation));
     }
@@ -470,7 +472,7 @@ void YivacyState::resetSession() {
     const uint32_t rc = yivacy_session_reset(session_.get(), &rawSnap);
     SnapshotPtr snap(rawSnap);
     if (rc == YIVACY_OK && snap) {
-        renderSnapshot(snap.get(), true);
+        renderSnapshot(yivacy_snapshot_view(snap.get()), true);
     } else {
         clearUi();
     }
@@ -484,9 +486,13 @@ void YivacyState::destroySession() {
     sessionToken_ = 0;
 }
 
+bool YivacyState::hasPredictions() const {
+    return ic_ && dynamic_cast<const YivacyPredictionList *>(
+                      ic_->inputPanel().candidateList().get());
+}
+
 void YivacyState::clearUi() {
     composing_ = false;
-    clearPredictionState();
     if (!ic_) {
         return;
     }
@@ -495,12 +501,8 @@ void YivacyState::clearUi() {
     ic_->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
 }
 
-void YivacyState::renderSnapshot(const YivacySnapshot *snapshot, bool updateCandidates) {
-    if (!ic_ || !snapshot) {
-        return;
-    }
-    const YivacySnapshotView *view = yivacy_snapshot_view(snapshot);
-    if (!view) {
+void YivacyState::renderSnapshot(const YivacySnapshotView *view, bool updateCandidates) {
+    if (!ic_ || !view) {
         return;
     }
 
@@ -536,11 +538,7 @@ void YivacyState::renderSnapshot(const YivacySnapshot *snapshot, bool updateCand
 
     if (updateCandidates) {
         if (view->candidate_count > 0 && view->candidates) {
-            auto candidateList = std::make_unique<fcitx::CommonCandidateList>();
-            candidateList->setPageSize(9);
-            candidateList->setSelectionKey(fcitx::Key::keyListFromString("1 2 3 4 5 6 7 8 9"));
-            candidateList->setLayoutHint(fcitx::CandidateLayoutHint::Horizontal);
-            candidateList->setCursorIncludeUnselected(false);
+            auto candidateList = makeCandidateList();
             candidateList->setCursorKeepInSamePage(true);
             for (size_t i = 0; i < view->candidate_count; ++i) {
                 const auto &cand = view->candidates[i];
@@ -548,9 +546,7 @@ void YivacyState::renderSnapshot(const YivacySnapshot *snapshot, bool updateCand
                     ? formatCandidateComment(cand, *addon_->config().candidateTags)
                     : (cand.annotation ? cand.annotation : "");
                 candidateList->append<YivacyCandidateWord>(
-                    addon_, cand.id, cand.text ? cand.text : "",
-                    cand.code ? cand.code : "", cand.attributes_mask, cand.source,
-                    comment.empty() ? nullptr : comment.c_str());
+                    addon_, cand, comment.c_str());
             }
             if (candidateList->totalSize() > 0) {
                 candidateList->setGlobalCursorIndex(0);
@@ -581,7 +577,7 @@ YivacyAddon::YivacyAddon(fcitx::Instance *instance)
             onWorkerResult(ticket, statusCode, std::move(result));
         });
 
-    openEngineFromConfig();
+    openEngineFromConfig(currentEngineConfig());
     initStatusActions();
 
     if (instance_) {
@@ -620,12 +616,15 @@ YivacyAddon::~YivacyAddon() {
     learningStore_.reset();
 }
 
-void YivacyAddon::destroyAllSessions() {
+void YivacyAddon::destroyAllSessions(bool cancelQueries) {
     if (!instance_) {
         return;
     }
-    instance_->inputContextManager().foreach([this](fcitx::InputContext *ic) {
+    instance_->inputContextManager().foreach([this, cancelQueries](fcitx::InputContext *ic) {
         if (auto *state = ic->propertyFor(&factory_)) {
+            if (cancelQueries && state->session()) {
+                yivacy_session_cancel_query(state->session());
+            }
             const bool hadUi = state->isComposing() || state->hasPredictions();
             state->destroySession();
             if (hadUi) {
@@ -636,18 +635,38 @@ void YivacyAddon::destroyAllSessions() {
     });
 }
 
-void YivacyAddon::openEngineFromConfig() {
+void YivacyAddon::openEngineFromConfig(EngineConfigSnapshot snapshot) {
     if (worker_) {
         worker_->clearPending();
     }
-    destroyAllSessions();
+#if YIVACY_ENABLE_LEARNING_STORE
+    const auto userYivacyDir = resolveUserYivacyDir();
+    const bool replaceUserDb = hasReadyPendingUserDb(userYivacyDir);
+#else
+    const bool replaceUserDb = false;
+#endif
+    destroyAllSessions(replaceUserDb);
+    if (replaceUserDb && worker_) {
+        // An in-flight query retains an engine (and its learning store) until
+        // yivacy_query_run returns. No main-thread result delivery is needed.
+        worker_->waitUntilIdle();
+    }
     engine_.reset();
     learningStore_.reset();
 
 #if YIVACY_ENABLE_LEARNING_STORE
-    const auto userYivacyDir = resolveUserYivacyDir();
     if (!userYivacyDir.empty()) {
-        applyPendingUserDb(userYivacyDir);
+        if (replaceUserDb) {
+            const auto result = applyPendingUserDb(userYivacyDir);
+            if (result.error) {
+                FCITX_WARN() << (result.applied ? "Could not sync replaced Yivacy user database: "
+                                                : "Kept pending Yivacy user database: ")
+                             << result.error.message();
+            } else if (result.applied) {
+                FCITX_INFO() << "Applied pending Yivacy user dictionary database: "
+                             << (userYivacyDir / "user.db").string();
+            }
+        }
         if (*config_.learningEnabled) {
             const auto dbPath = (userYivacyDir / "user.db").string();
             uint32_t storeErr = YIVACY_OK;
@@ -662,36 +681,22 @@ void YivacyAddon::openEngineFromConfig() {
     }
 #endif
 
-    const auto dictPath = locateYivacyData("yivacy/dictionary.bin");
-    const auto octagramPath =
-        *config_.octagramEnabled ? locateYivacyData("yivacy/octagram.gram") : std::filesystem::path{};
-    const auto emojiPath = locateYivacyData("yivacy/emoji.json");
-    const auto symbolPath = locateYivacyData("yivacy/symbol.json");
-
-    loadedEngine_ = currentEngineConfig();
-
     EngineOpenSpec spec;
-    spec.dictionary_path = dictPath.string();
-    spec.allow_missing_dictionary = dictPath.empty();
-    if (dictPath.empty()) {
+    spec.dictionary_path = snapshot.dictSig.path;
+    spec.allow_missing_dictionary = spec.dictionary_path.empty();
+    if (spec.allow_missing_dictionary) {
         FCITX_WARN() << "yivacy/dictionary.bin not found in PkgData; opening empty dictionary";
     }
-    if (!octagramPath.empty()) {
-        spec.octagram_path = octagramPath.string();
-    }
-    if (!emojiPath.empty()) {
-        spec.emoji_overrides_path = emojiPath.string();
-    }
-    if (!symbolPath.empty()) {
-        spec.symbol_overrides_path = symbolPath.string();
-    }
+    spec.octagram_path = snapshot.octagramSig.path;
+    spec.emoji_overrides_path = locateYivacyData("yivacy/emoji.json").string();
+    spec.symbol_overrides_path = locateYivacyData("yivacy/symbol.json").string();
 
 #if YIVACY_ENABLE_RERANKER
     spec.reranker_dir = resolveRerankerDir();
     spec.ort_dylib_path = resolveSiblingOrtLibraryPath();
 #endif
 
-    spec.params = loadedEngine_->params;
+    spec.params = snapshot.params;
     spec.learning_store = learningStore_.get();
 
     EngineOpenResult opened = openYivacyEngine(spec);
@@ -720,6 +725,7 @@ void YivacyAddon::openEngineFromConfig() {
         loadedEngine_.reset();
         return;
     }
+    loadedEngine_ = std::move(snapshot);
     engine_ = std::move(opened.engine);
     rerankerActive_ = opened.reranker_active;
     ++engineGeneration_;
@@ -730,7 +736,7 @@ void YivacyAddon::openEngineFromConfig() {
                  << ", gen=" << engineGeneration_;
 }
 
-LoadedEngineConfig YivacyAddon::currentEngineConfig() const {
+EngineConfigSnapshot YivacyAddon::currentEngineConfig() const {
     return {
         inspectFileSignature(locateYivacyData("yivacy/dictionary.bin")),
         *config_.octagramEnabled
@@ -740,11 +746,12 @@ LoadedEngineConfig YivacyAddon::currentEngineConfig() const {
     };
 }
 
-void YivacyAddon::reloadIfDataChanged() {
-    if (currentEngineConfig() != loadedEngine_ ||
-        hasReadyPendingUserDb(resolveUserYivacyDir())) {
+void YivacyAddon::reloadIfDataChanged(bool checkPendingUserDb) {
+    auto snapshot = currentEngineConfig();
+    if (snapshot != loadedEngine_ ||
+        (checkPendingUserDb && hasReadyPendingUserDb(resolveUserYivacyDir()))) {
         FCITX_INFO() << "Detected updated Yivacy dictionary/octagram/user data; reopening engine";
-        openEngineFromConfig();
+        openEngineFromConfig(std::move(snapshot));
     }
 }
 
@@ -824,17 +831,10 @@ void YivacyAddon::registerStatusActionsOnIc(fcitx::InputContext *ic) {
     if (openccAction_) {
         statusArea.addAction(fcitx::StatusGroup::InputMethod, openccAction_.get());
     }
-    if (emojiAction_) {
-        statusArea.addAction(fcitx::StatusGroup::InputMethod, emojiAction_.get());
-    }
-    if (symbolAction_) {
-        statusArea.addAction(fcitx::StatusGroup::InputMethod, symbolAction_.get());
-    }
-    if (predictionAction_) {
-        statusArea.addAction(fcitx::StatusGroup::InputMethod, predictionAction_.get());
-    }
-    if (punctuationAction_) {
-        statusArea.addAction(fcitx::StatusGroup::InputMethod, punctuationAction_.get());
+    for (auto *action : toggleActions()) {
+        if (action) {
+            statusArea.addAction(fcitx::StatusGroup::InputMethod, action);
+        }
     }
 }
 
@@ -858,17 +858,10 @@ void YivacyAddon::updateIcActions(fcitx::InputContext *ic) const {
             sub->update(ic);
         }
     }
-    if (emojiAction_) {
-        emojiAction_->update(ic);
-    }
-    if (symbolAction_) {
-        symbolAction_->update(ic);
-    }
-    if (predictionAction_) {
-        predictionAction_->update(ic);
-    }
-    if (punctuationAction_) {
-        punctuationAction_->update(ic);
+    for (auto *action : toggleActions()) {
+        if (action) {
+            action->update(ic);
+        }
     }
     if (isCurrentEngineFor(ic)) {
         ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
@@ -917,10 +910,9 @@ void YivacyAddon::updateActionStates(bool notifyIcs) {
     });
 }
 
-void YivacyAddon::saveConfigAndReopen() {
+void YivacyAddon::saveConfigAndApply(bool checkEngine) {
     fcitx::safeSaveAsIni(config_, "conf/yivacy.conf");
-    openEngineFromConfig();
-    updateActionStates();
+    applyConfig(checkEngine);
 }
 
 void YivacyAddon::setOpenCCProfile(OpenCCProfileOption profile) {
@@ -928,7 +920,7 @@ void YivacyAddon::setOpenCCProfile(OpenCCProfileOption profile) {
         return;
     }
     config_.openccProfile.setValue(profile);
-    saveConfigAndReopen();
+    saveConfigAndApply();
 }
 
 void YivacyAddon::toggleOpenCC() {
@@ -941,22 +933,18 @@ void YivacyAddon::toggleOpenCC() {
 
 void YivacyAddon::toggleEmoji() {
     config_.emojiEnabled.setValue(!*config_.emojiEnabled);
-    saveConfigAndReopen();
+    saveConfigAndApply();
 }
 
 void YivacyAddon::toggleSymbol() {
     config_.symbolEnabled.setValue(!*config_.symbolEnabled);
-    saveConfigAndReopen();
+    saveConfigAndApply();
 }
 
 void YivacyAddon::togglePrediction() {
     // Purely input-layer behaviour, so no engine reopen and no session teardown.
     config_.predictionEnabled.setValue(!*config_.predictionEnabled);
-    fcitx::safeSaveAsIni(config_, "conf/yivacy.conf");
-    if (!*config_.predictionEnabled) {
-        clearAllPredictionUis();
-    }
-    updateActionStates();
+    saveConfigAndApply(false);
 }
 
 void YivacyAddon::clearAllPredictionUis() {
@@ -976,14 +964,12 @@ void YivacyAddon::clearAllPredictionUis() {
 void YivacyAddon::toggleChinesePunctuation() {
     // Purely input-layer behaviour, so no engine reopen and no session teardown.
     config_.chinesePunctuation.setValue(!*config_.chinesePunctuation);
-    fcitx::safeSaveAsIni(config_, "conf/yivacy.conf");
-    updateActionStates();
+    saveConfigAndApply(false);
 }
 
 void YivacyAddon::setConfig(const fcitx::RawConfig &raw) {
     config_.load(raw, true);
-    fcitx::safeSaveAsIni(config_, "conf/yivacy.conf");
-    applyConfig();
+    saveConfigAndApply();
 }
 
 void YivacyAddon::reloadConfig() {
@@ -991,9 +977,9 @@ void YivacyAddon::reloadConfig() {
     applyConfig();
 }
 
-void YivacyAddon::applyConfig() {
-    if (currentEngineConfig() != loadedEngine_) {
-        openEngineFromConfig();
+void YivacyAddon::applyConfig(bool checkEngine) {
+    if (checkEngine) {
+        reloadIfDataChanged();
     }
     if (!*config_.predictionEnabled) {
         clearAllPredictionUis();
@@ -1012,7 +998,7 @@ void YivacyAddon::save() {
 
 void YivacyAddon::activate(const fcitx::InputMethodEntry & /*entry*/,
                            fcitx::InputContextEvent &event) {
-    reloadIfDataChanged();
+    reloadIfDataChanged(true);
     auto *ic = event.inputContext();
     registerStatusActionsOnIc(ic);
     updateIcActions(ic);
@@ -1058,10 +1044,7 @@ void YivacyAddon::scheduleCandidateQuery(YivacyState *state) {
         return;
     }
 
-    CandidateWorker::Job job;
-    job.ticket = state->issueTicket();
-    job.query = rawQuery;
-    worker_->submit(job);
+    worker_->submit({state->issueTicket(), QueryPtr(rawQuery)});
 }
 
 void YivacyAddon::onWorkerResult(QueryTicket ticket,
@@ -1087,16 +1070,14 @@ void YivacyAddon::onWorkerResult(QueryTicket ticket,
         YivacyState *targetState = nullptr;
         instance_->inputContextManager().foreach(
             [this, &ticket, &targetState](fcitx::InputContext *ic) {
-                if (auto *state = ic->propertyFor(&factory_)) {
-                    if (state->sessionToken() == ticket.session_token) {
-                        targetState = state;
-                        return false;
-                    }
+                if (auto *state = ic->propertyFor(&factory_); state && state->accepts(ticket)) {
+                    targetState = state;
+                    return false;
                 }
                 return true;
             });
 
-        if (!targetState || !targetState->isLatest(ticket)) {
+        if (!targetState) {
             return;
         }
 
@@ -1106,7 +1087,7 @@ void YivacyAddon::onWorkerResult(QueryTicket ticket,
             targetState->session(), localResult.release(), &applied, &rawSnap);
         SnapshotPtr snap(rawSnap);
         if (rc == YIVACY_OK && applied && snap) {
-            targetState->renderSnapshot(snap.get(), true);
+            targetState->renderSnapshot(yivacy_snapshot_view(snap.get()), true);
         }
     });
 }
@@ -1139,60 +1120,36 @@ void YivacyAddon::syncSurroundingText(fcitx::InputContext *ic) {
     yivacy_session_set_left_context(session, prefix.c_str());
 }
 
-void YivacyAddon::applyCandidateAction(fcitx::InputContext *ic,
-                                       uint32_t candidateId,
-                                       uint32_t action) {
+void YivacyAddon::runCandidateAction(fcitx::InputContext *ic, uint32_t id, auto operation,
+                                      auto value, const char *description) {
     if (!ic || !learningStore_) {
         return;
     }
     auto *state = ic->propertyFor(&factory_);
-    if (!state) {
-        return;
-    }
-    YivacySession *session = state->ensureSession();
+    auto *session = state ? state->ensureSession() : nullptr;
     if (!session) {
         return;
     }
-    YivacyCandidateActionResult *rawResult = nullptr;
-    const uint32_t rc =
-        yivacy_session_candidate_action(session, candidateId, action, &rawResult);
-    if (rawResult) {
-        yivacy_candidate_action_result_destroy(rawResult);
-    }
+    const uint32_t rc = operation(session, id, value, nullptr);
     if (rc != YIVACY_OK) {
-        FCITX_WARN() << "yivacy_session_candidate_action failed: action=" << action
-                     << " code=" << rc;
+        FCITX_WARN() << description << value << " code=" << rc;
         return;
     }
     scheduleCandidateQuery(state);
 }
 
+void YivacyAddon::applyCandidateAction(fcitx::InputContext *ic,
+                                       uint32_t candidateId,
+                                       uint32_t action) {
+    runCandidateAction(ic, candidateId, yivacy_session_candidate_action, action,
+                       "yivacy_session_candidate_action failed: action=");
+}
+
 void YivacyAddon::adjustCandidateCount(fcitx::InputContext *ic,
                                        uint32_t candidateId,
                                        int64_t delta) {
-    if (!ic || !learningStore_) {
-        return;
-    }
-    auto *state = ic->propertyFor(&factory_);
-    if (!state) {
-        return;
-    }
-    YivacySession *session = state->ensureSession();
-    if (!session) {
-        return;
-    }
-    YivacyCandidateActionResult *rawResult = nullptr;
-    const uint32_t rc =
-        yivacy_session_candidate_adjust_count(session, candidateId, delta, &rawResult);
-    if (rawResult) {
-        yivacy_candidate_action_result_destroy(rawResult);
-    }
-    if (rc != YIVACY_OK) {
-        FCITX_WARN() << "yivacy_session_candidate_adjust_count failed: delta=" << delta
-                     << " code=" << rc;
-        return;
-    }
-    scheduleCandidateQuery(state);
+    runCandidateAction(ic, candidateId, yivacy_session_candidate_adjust_count, delta,
+                       "yivacy_session_candidate_adjust_count failed: delta=");
 }
 
 void YivacyAddon::requestPredictions(fcitx::InputContext *ic,
@@ -1212,75 +1169,73 @@ void YivacyAddon::requestPredictions(fcitx::InputContext *ic,
         context = extractSurroundingPrefix(ic->surroundingText(), 64);
     }
     context += committedSuffix;
-    predictForContext(ic, state, context);
+    if (!predictForContext(ic, std::move(context))) {
+        clearPredictionUi(ic);
+    }
 }
 
-void YivacyAddon::selectPrediction(fcitx::InputContext *ic, const std::string &text) {
-    if (!ic || text.empty()) {
+void YivacyAddon::selectPrediction(fcitx::InputContext *ic, const fcitx::CandidateWord &word) {
+    if (!ic || !canPredict()) {
         return;
     }
     auto *state = ic->propertyFor(&factory_);
-    if (!state) {
+    if (!state || state->isComposing()) {
         return;
     }
-    const std::string context = state->predictionContext() + text;
-    state->clearPredictionState();
-    ic->commitString(text);
-    predictForContext(ic, state, context);
+    const auto candidateList = ic->inputPanel().candidateList();
+    const auto *predictions = dynamic_cast<const YivacyPredictionList *>(candidateList.get());
+    if (!predictions) {
+        return;
+    }
+    // A delayed selection must not commit a word from a previous prediction list.
+    for (int i = 0; i < predictions->size(); ++i) {
+        if (&predictions->candidate(i) != &word) {
+            continue;
+        }
+        const std::string text = word.text().toString();
+        auto context = predictions->context() + text;
+        ic->inputPanel().setCandidateList(nullptr);
+        ic->commitString(text);
+        if (!predictForContext(ic, std::move(context))) {
+            ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+        }
+        return;
+    }
 }
 
-void YivacyAddon::predictForContext(fcitx::InputContext *ic,
-                                    YivacyState *state,
-                                    const std::string &context) {
-    if (!ic || !state) {
-        return;
-    }
+bool YivacyAddon::predictForContext(fcitx::InputContext *ic, std::string context) {
     if (!canPredict() || context.empty()) {
-        clearPredictionUi(ic, state);
-        return;
+        return false;
     }
     YivacyPrediction *raw = nullptr;
     const uint32_t rc =
         yivacy_engine_predict_next(engine_.get(), context.c_str(), 5, &raw);
     PredictionPtr prediction(raw);
     if (rc != YIVACY_OK || !prediction) {
-        clearPredictionUi(ic, state);
-        return;
+        return false;
     }
-    const YivacyPredictionListView *view = yivacy_prediction_view(prediction.get());
-    std::vector<std::string> texts;
-    if (view && view->predictions) {
-        for (size_t i = 0; i < view->count; ++i) {
-            const char *text = view->predictions[i].text;
-            if (text && text[0] != '\0') {
-                texts.emplace_back(text);
-            }
+
+    const auto *view = yivacy_prediction_view(prediction.get());
+    if (!view || !view->predictions) {
+        return false;
+    }
+    auto candidateList = makeCandidateList<YivacyPredictionList>(std::move(context));
+    for (size_t i = 0; i < view->count; ++i) {
+        const char *text = view->predictions[i].text;
+        if (text && text[0] != '\0') {
+            candidateList->append<YivacyPredictionWord>(this, text);
         }
     }
-    if (texts.empty()) {
-        clearPredictionUi(ic, state);
-        return;
-    }
-    state->setPredictions(std::move(texts), context);
-
-    auto candidateList = std::make_unique<fcitx::CommonCandidateList>();
-    candidateList->setPageSize(9);
-    candidateList->setSelectionKey(fcitx::Key::keyListFromString("1 2 3 4 5 6 7 8 9"));
-    candidateList->setLayoutHint(fcitx::CandidateLayoutHint::Horizontal);
-    candidateList->setCursorIncludeUnselected(false);
-    for (const auto &text : state->predictions()) {
-        candidateList->append<YivacyPredictionWord>(this, text);
+    if (candidateList->empty()) {
+        return false;
     }
     ic->inputPanel().setCandidateList(std::move(candidateList));
     ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+    return true;
 }
 
-void YivacyAddon::clearPredictionUi(fcitx::InputContext *ic, YivacyState *state) {
-    if (!state || !state->hasPredictions()) {
-        return;
-    }
-    state->clearPredictionState();
-    if (ic && !state->isComposing()) {
+void YivacyAddon::clearPredictionUi(fcitx::InputContext *ic) {
+    if (dynamic_cast<const YivacyPredictionList *>(ic->inputPanel().candidateList().get())) {
         ic->inputPanel().setCandidateList(nullptr);
         ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
     }
@@ -1308,7 +1263,7 @@ void YivacyAddon::selectCandidateById(fcitx::InputContext *ic, uint32_t candidat
     }
     const auto *view = yivacy_snapshot_view(snap.get());
     const bool stillComposing = view && view->status != YIVACY_SNAPSHOT_STATUS_IDLE;
-    state->renderSnapshot(snap.get(), !stillComposing);
+    state->renderSnapshot(view, !stillComposing);
     if (stillComposing) {
         scheduleCandidateQuery(state);
     }
@@ -1319,7 +1274,7 @@ void YivacyAddon::cancelComposition(YivacyState *state) {
     YivacySnapshot *raw = nullptr;
     if (yivacy_session_cancel(state->session(), &raw) == YIVACY_OK && raw) {
         SnapshotPtr snap(raw);
-        state->renderSnapshot(snap.get(), true);
+        state->renderSnapshot(yivacy_snapshot_view(snap.get()), true);
     } else {
         state->clearUi();
     }
@@ -1334,7 +1289,7 @@ void YivacyAddon::applyEditAndSchedule(YivacyState *state,
     }
     const auto *view = yivacy_snapshot_view(snap.get());
     const bool stillActive = view && view->status != YIVACY_SNAPSHOT_STATUS_IDLE;
-    state->renderSnapshot(snap.get(), !stillActive || view->candidates_changed);
+    state->renderSnapshot(view, !stillActive || view->candidates_changed);
     if (stillActive && !view->candidates_current) {
         scheduleCandidateQuery(state);
     }
@@ -1366,9 +1321,9 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
         return;
     }
 
-    const YivacySnapshotView *curView = nullptr;
-    SnapshotPtr curSnap = captureSessionSnapshot(session, &curView);
-    if (!curSnap) {
+    const auto curSnap = captureSessionSnapshot(session);
+    const auto *curView = yivacy_snapshot_view(curSnap.get());
+    if (!curView) {
         return;
     }
 
@@ -1376,19 +1331,17 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
     const auto candidateList = ic->inputPanel().candidateList();
     const bool inExtensionMode = startsWithExtensionPrefix(curView->preedit);
 
-    if (!composing && state->hasPredictions()) {
-        const auto &predictions = state->predictions();
+    if (!composing && dynamic_cast<YivacyPredictionList *>(candidateList.get())) {
         if (key.sym() >= FcitxKey_1 && key.sym() <= FcitxKey_9) {
-            const size_t index = static_cast<size_t>(key.sym() - FcitxKey_1);
-            if (index < predictions.size()) {
-                const std::string text = predictions[index];
+            const int index = key.sym() - FcitxKey_1;
+            if (index < candidateList->size()) {
                 keyEvent.filterAndAccept();
-                selectPrediction(ic, text);
+                candidateList->candidate(index).select(ic);
                 return;
             }
         }
         // Any other key drops the idle predictions before normal processing.
-        clearPredictionUi(ic, state);
+        clearPredictionUi(ic);
     }
 
     if (composing) {
@@ -1421,27 +1374,6 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
             keyEvent.filterAndAccept();
             return;
         }
-        if (key.check(FcitxKey_Tab) || key.check(FcitxKey_Page_Up) ||
-            key.check(FcitxKey_Page_Down)) {
-            if (candidateList && !candidateList->empty()) {
-                if (key.check(FcitxKey_Tab)) {
-                    if (auto *movable = candidateList->toCursorMovable()) {
-                        movable->nextCandidate();
-                    }
-                } else if (auto *pageable = candidateList->toPageable()) {
-                    if (key.check(FcitxKey_Page_Up)) {
-                        if (pageable->hasPrev()) {
-                            pageable->prev();
-                        }
-                    } else if (pageable->hasNext()) {
-                        pageable->next();
-                    }
-                }
-                ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
-            }
-            keyEvent.filterAndAccept();
-            return;
-        }
         if (key.check(FcitxKey_Left) || key.check(FcitxKey_Right)) {
             moveCompositionCursor(state, key.check(FcitxKey_Left) ? -1 : 1);
             keyEvent.filterAndAccept();
@@ -1455,20 +1387,7 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
             keyEvent.filterAndAccept();
             return;
         }
-        if (key.check(FcitxKey_space)) {
-            if (candidateList && !candidateList->empty()) {
-                int idx = candidateList->cursorIndex();
-                if (idx < 0 || idx >= candidateList->size()) {
-                    idx = 0;
-                }
-                candidateList->candidate(idx).select(ic);
-            } else {
-                commitComposition(state);
-            }
-            keyEvent.filterAndAccept();
-            return;
-        }
-        if (handleCandidateListKey(ic, key, candidateList, inExtensionMode)) {
+        if (handleCandidateListKey(ic, key, candidateList.get(), inExtensionMode, state)) {
             keyEvent.filterAndAccept();
             return;
         }
@@ -1553,9 +1472,9 @@ void YivacyAddon::invokeActionImpl(const fcitx::InputMethodEntry &entry,
     }
 
     YivacySession *session = state->ensureSession();
-    const YivacySnapshotView *curView = nullptr;
-    SnapshotPtr curSnap = captureSessionSnapshot(session, &curView);
-    if (!curSnap || curView->status == YIVACY_SNAPSHOT_STATUS_IDLE || !curView->preedit ||
+    const auto curSnap = captureSessionSnapshot(session);
+    const auto *curView = yivacy_snapshot_view(curSnap.get());
+    if (!curView || curView->status == YIVACY_SNAPSHOT_STATUS_IDLE || !curView->preedit ||
         curView->preedit[0] == '\0') {
         return;
     }

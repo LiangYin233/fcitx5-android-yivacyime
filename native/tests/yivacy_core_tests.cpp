@@ -7,10 +7,19 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <iostream>
 #include <mutex>
 #include <string>
 #include <vector>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -390,10 +399,7 @@ int testAsyncWorkerCancellation(const std::string &dictPath) {
                 YIVACY_OK);
         YivacyCandidateQuery *q = nullptr;
         REQUIRE(yivacy_session_prepare_query(session.get(), &q) == YIVACY_OK);
-        yivacy::CandidateWorker::Job job;
-        job.ticket = {1, 1, ++lastSeq};
-        job.query = q;
-        worker.submit(job);
+        worker.submit({{1, 1, ++lastSeq}, yivacy::QueryPtr(q)});
     }
 
     // Wait for latest query seq == 5 to complete.
@@ -492,6 +498,120 @@ int testNeuralRerankerLongSentenceAndLeftContext(const std::string &dictPath) {
 #endif
 
 #if YIVACY_ENABLE_LEARNING_STORE
+std::string readFile(const std::filesystem::path &path) {
+    std::ifstream file(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(file), {}};
+}
+
+int testAtomicPendingUserDbReplacement() {
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / "yivacy-atomic-user-db-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const auto liveDir = root / "live";
+    const auto sourceDir = root / "source";
+    fs::create_directories(liveDir);
+    const auto live = liveDir / "user.db";
+    const auto pending = liveDir / "user.db.pending";
+    const auto wal = liveDir / "user.db-wal";
+    const auto shm = liveDir / "user.db-shm";
+    const auto source = sourceDir / "user.db";
+
+    const auto addEntry = [](const auto &store, const char *code, const char *text,
+                             const char *reading) {
+        const std::string json = std::string(R"({"entries":[{"layer":"permanent","code":")") +
+            code + R"(","text":")" + text + R"(","reading":)" + reading +
+            R"(,"frequency":3,"effective_frequency":3.0,"source":null}],)"
+            R"("context_unigrams":[],"context_bigrams":[]})";
+        return yivacy_learning_store_merge_json(
+            store.get(), reinterpret_cast<const uint8_t *>(json.data()), json.size());
+    };
+    const auto exportDb = [](const auto &store) {
+        YivacyBuffer *raw = nullptr;
+        std::string result;
+        if (yivacy_learning_store_export_json(store.get(), &raw) == YIVACY_OK) {
+            readBufferString(raw, &result);
+        }
+        return result;
+    };
+
+    {
+        auto store = yivacy::openLearningStore(source.string());
+        REQUIRE(store && addEntry(store, "ni", "\u4f60", R"(["ni"])") == YIVACY_OK);
+    }
+    {
+        auto store = yivacy::openLearningStore(pending.string());
+        REQUIRE(store && addEntry(store, "nihao", "\u4f60\u597d", R"(["ni","hao"])") == YIVACY_OK);
+    }
+    {
+        auto store = yivacy::openLearningStore(source.string());
+        REQUIRE(store && addEntry(store, "hao", "\u597d", R"(["hao"])") == YIVACY_OK);
+        // Capture what would be left on disk by an interrupted SQLite writer.
+        fs::copy_file(source, live);
+        fs::copy_file(sourceDir / "user.db-wal", wal);
+        fs::copy_file(sourceDir / "user.db-shm", shm);
+    }
+
+    const auto liveBefore = readFile(live);
+    const auto walBefore = readFile(wal);
+    const auto shmBefore = readFile(shm);
+    const auto pendingBefore = readFile(pending);
+    REQUIRE(!liveBefore.empty() && !walBefore.empty() && !shmBefore.empty() && !pendingBefore.empty());
+    REQUIRE(yivacy::hasReadyPendingUserDb(liveDir));
+
+    auto result = yivacy::applyPendingUserDb(liveDir);
+    REQUIRE(!result.applied && result.error == std::errc::device_or_resource_busy);
+    REQUIRE(readFile(live) == liveBefore && readFile(wal) == walBefore);
+    REQUIRE(readFile(shm) == shmBefore && readFile(pending) == pendingBefore);
+
+    {
+        auto store = yivacy::openLearningStore(live.string());
+        REQUIRE(store);
+        const auto recovered = exportDb(store);
+        REQUIRE(recovered.find(R"("code": "ni")") != std::string::npos);
+        REQUIRE(recovered.find(R"("code": "hao")") != std::string::npos);
+        REQUIRE(recovered.find(R"("code": "nihao")") == std::string::npos);
+    }
+    REQUIRE(!fs::exists(wal) || fs::file_size(wal) == 0);
+
+#if defined(_WIN32)
+    // Hold a non-delete-sharing handle to force the replacement syscall to fail.
+    const auto recoveredFile = readFile(live);
+    const HANDLE handle = ::CreateFileW(live.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    REQUIRE(handle != INVALID_HANDLE_VALUE);
+    result = yivacy::applyPendingUserDb(liveDir);
+    ::CloseHandle(handle);
+    REQUIRE(!result.applied && result.error);
+    REQUIRE(readFile(live) == recoveredFile && readFile(pending) == pendingBefore);
+#else
+    const auto blockedDir = root / "blocked";
+    fs::create_directories(blockedDir / "user.db");
+    fs::copy_file(live, blockedDir / "user.db" / "contents");
+    fs::copy_file(pending, blockedDir / "user.db.pending");
+    result = yivacy::applyPendingUserDb(blockedDir);
+    REQUIRE(!result.applied && result.error);
+    REQUIRE(readFile(blockedDir / "user.db" / "contents") == readFile(live));
+    REQUIRE(readFile(blockedDir / "user.db.pending") == pendingBefore);
+#endif
+
+    result = yivacy::applyPendingUserDb(liveDir);
+    REQUIRE(result.applied && !result.error);
+    REQUIRE(!fs::exists(pending) && !fs::exists(wal) && !fs::exists(shm));
+    REQUIRE(readFile(live) == pendingBefore);
+    {
+        auto store = yivacy::openLearningStore(live.string());
+        REQUIRE(store);
+        const auto installed = exportDb(store);
+        REQUIRE(installed.find(R"("code": "nihao")") != std::string::npos);
+        REQUIRE(installed.find(R"("code": "ni")") == std::string::npos);
+        REQUIRE(installed.find(R"("code": "hao")") == std::string::npos);
+    }
+
+    fs::remove_all(root, ec);
+    return 0;
+}
+
 int testLearningStorePersistenceAndMaintenance(const std::string &dictPath) {
     const auto tmpDir = std::filesystem::temp_directory_path() / "yivacy-learning-store-test";
     std::error_code ec;
@@ -819,10 +939,8 @@ int testCandidateActionsAndPredictions(const std::string &dictPath) {
             REQUIRE(std::string(resultView->text) == "你好");
             yivacy_candidate_action_result_destroy(rawResult);
 
-            rawResult = nullptr;
             REQUIRE(yivacy_session_candidate_adjust_count(session.get(), niHaoId, -1,
-                                                          &rawResult) == YIVACY_OK);
-            yivacy_candidate_action_result_destroy(rawResult);
+                                                          nullptr) == YIVACY_OK);
             snap = refreshSync(session.get());
             REQUIRE(snap != nullptr);
             REQUIRE(snapshotHasCandidateText(snap.get(), "你好"));
@@ -832,11 +950,9 @@ int testCandidateActionsAndPredictions(const std::string &dictPath) {
 
         // Block hides the candidate from the next query.
         {
-            YivacyCandidateActionResult *rawResult = nullptr;
             REQUIRE(yivacy_session_candidate_action(
-                        session.get(), niHaoId, YIVACY_CANDIDATE_ACTION_BLOCK, &rawResult) ==
+                        session.get(), niHaoId, YIVACY_CANDIDATE_ACTION_BLOCK, nullptr) ==
                     YIVACY_OK);
-            yivacy_candidate_action_result_destroy(rawResult);
             snap = refreshSync(session.get());
             REQUIRE(snap != nullptr);
             REQUIRE(!snapshotHasCandidateText(snap.get(), "你好"));
@@ -988,6 +1104,9 @@ int main() {
 #endif
 
 #if YIVACY_ENABLE_LEARNING_STORE
+    if (testAtomicPendingUserDbReplacement() != 0) return 1;
+    std::cout << "[PASS] testAtomicPendingUserDbReplacement\n";
+
     if (testLearningStorePersistenceAndMaintenance(dictPath) != 0) return 1;
     std::cout << "[PASS] testLearningStorePersistenceAndMaintenance\n";
 #endif

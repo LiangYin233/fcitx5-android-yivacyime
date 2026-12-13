@@ -71,33 +71,10 @@ private data class GuideSource(val name: String, val hint: String, val url: Stri
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LibraryScreen(
-    library: LibraryState?,
     onRefresh: () -> Unit,
-    onAuthorize: () -> Unit,
-    onOpenFcitx: () -> Unit,
-    onImportDictionary: () -> Unit,
-    onRebuild: () -> Unit,
-    onExportDictionary: () -> Unit,
-    onClearDictionaries: () -> Unit,
-    onRemoveDictionary: (DictionaryEntry) -> Unit,
-    onImportOctagram: () -> Unit,
-    onExportOctagram: () -> Unit,
-    onRemoveOctagram: () -> Unit,
-    onImportUserDictionary: () -> Unit,
-    onExportUserDictionary: () -> Unit,
-    onExportUserData: () -> Unit,
-    onImportUserData: () -> Unit,
-    onClearUserDictionary: () -> Unit,
-    onDeleteUserEntry: (UserDictionaryLayer, UserDictionaryEntry) -> Unit,
-    onDeleteUserOverride: (CandidateOverrideEntry) -> Unit,
-    onClearUserOverrides: () -> Unit,
-    onChangeUserPage: (UserDictionaryLayer, Int) -> Unit,
-    onChangeOverridePage: (Int) -> Unit,
-    userDictSort: UserDictionarySort,
-    userDictSearch: String,
-    onChangeUserDictSort: (UserDictionarySort) -> Unit,
-    onChangeUserDictSearch: (String) -> Unit,
-    onOpenUrl: (String) -> Unit,
+    dictionaries: @Composable () -> Unit,
+    userDictionary: @Composable () -> Unit,
+    statusAndGuide: @Composable (goToUserDictionary: () -> Unit) -> Unit,
 ) {
     val tabs = listOf("词库与模型", "用户词典", "状态与引导")
     val pagerState = rememberPagerState(pageCount = { tabs.size })
@@ -146,44 +123,9 @@ internal fun LibraryScreen(
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     when (page) {
-                        0 -> {
-                            SyncCard(library, onAuthorize, onOpenFcitx)
-                            DictionaryCard(
-                                library, onImportDictionary, onRebuild, onExportDictionary,
-                                onClearDictionaries, onRemoveDictionary,
-                            )
-                            OctagramCard(library?.octagram, onImportOctagram, onExportOctagram, onRemoveOctagram)
-                        }
-                        1 -> {
-                            UserDictionaryTab(
-                                library = library,
-                                onAuthorize = onAuthorize,
-                                onImportUserDictionary = onImportUserDictionary,
-                                onExportUserDictionary = onExportUserDictionary,
-                                onExportUserData = onExportUserData,
-                                onImportUserData = onImportUserData,
-                                onClearUserDictionary = onClearUserDictionary,
-                                onDeleteUserEntry = onDeleteUserEntry,
-                                onDeleteUserOverride = onDeleteUserOverride,
-                                onClearUserOverrides = onClearUserOverrides,
-                                onChangeUserPage = onChangeUserPage,
-                                onChangeOverridePage = onChangeOverridePage,
-                                userDictSort = userDictSort,
-                                userDictSearch = userDictSearch,
-                                onChangeUserDictSort = onChangeUserDictSort,
-                                onChangeUserDictSearch = onChangeUserDictSearch,
-                            )
-                        }
-                        else -> {
-                            StatusAndGuideTab(
-                                library = library,
-                                onAuthorize = onAuthorize,
-                                onOpenFcitx = onOpenFcitx,
-                                onRefresh = onRefresh,
-                                onOpenUrl = onOpenUrl,
-                                onGoToUserDict = { scope.launch { pagerState.animateScrollToPage(1) } },
-                            )
-                        }
+                        0 -> dictionaries()
+                        1 -> userDictionary()
+                        else -> statusAndGuide { scope.launch { pagerState.animateScrollToPage(1) } }
                     }
                 }
             }
@@ -192,7 +134,7 @@ internal fun LibraryScreen(
 }
 
 @Composable
-private fun SyncCard(library: LibraryState?, onAuthorize: () -> Unit, onOpenFcitx: () -> Unit) {
+internal fun SyncCard(library: LibraryState?, onAuthorize: () -> Unit, onOpenFcitx: () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
@@ -223,13 +165,13 @@ private fun dictionarySummary(library: LibraryState?): String = when {
     library.dictionaries.isNotEmpty() && library.totalRows != null ->
         "已导入 ${library.dictionaries.size} 个词库文件 · 共 ${formatRows(library.totalRows)} 条词条"
     library.directBin != null ->
-        "已导入预编译词库：${library.directBin.name} · 共 ${formatRows(library.directBin.rows)} 条词条"
+        "已导入预编译词库：${library.directBin.name} · 共 ${formatRows(checkNotNull(library.directBin.rows))} 条词条"
     library.dictionaries.isNotEmpty() -> "已选择 ${library.dictionaries.size} 个词库文件（待重新生成）"
     else -> "尚未导入词库（当前词典为空）"
 }
 
 @Composable
-private fun DictionaryCard(
+internal fun DictionaryCard(
     library: LibraryState?,
     onImport: () -> Unit,
     onRebuild: () -> Unit,
@@ -264,7 +206,7 @@ private fun DictionaryRow(entry: DictionaryEntry, onRemove: (() -> Unit)? = null
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(entry.name, style = MaterialTheme.typography.titleSmall)
-            val rows = if (entry.rows < 0) "尚未生成" else "${formatRows(entry.rows)} 条"
+            val rows = entry.rows?.let { "${formatRows(it)} 条" } ?: "尚未生成"
             SupportingText("${entry.fileName} · $rows · ${formatFileSize(entry.bytes)}")
         }
         if (onRemove != null) DangerButton("移除", onRemove)
@@ -289,7 +231,7 @@ private fun ZeroRowsWarning() {
 }
 
 @Composable
-private fun OctagramCard(model: OctagramModel?, onImport: () -> Unit, onExport: () -> Unit, onRemove: () -> Unit) {
+internal fun OctagramCard(model: OctagramModel?, onImport: () -> Unit, onExport: () -> Unit, onRemove: () -> Unit) {
     SectionCard("Octagram 搭配模型") {
         SupportingText("导入 Rime::Grammar/1.0 格式的 .gram 模型后，可在 Fcitx5「字在输入法」设置中开关 Octagram 模型与搭配上下文。")
         Text(
@@ -305,7 +247,7 @@ private fun OctagramCard(model: OctagramModel?, onImport: () -> Unit, onExport: 
 }
 
 @Composable
-private fun UserDictionaryTab(
+internal fun UserDictionaryActions(
     library: LibraryState?,
     onAuthorize: () -> Unit,
     onImportUserDictionary: () -> Unit,
@@ -313,15 +255,6 @@ private fun UserDictionaryTab(
     onExportUserData: () -> Unit,
     onImportUserData: () -> Unit,
     onClearUserDictionary: () -> Unit,
-    onDeleteUserEntry: (UserDictionaryLayer, UserDictionaryEntry) -> Unit,
-    onDeleteUserOverride: (CandidateOverrideEntry) -> Unit,
-    onClearUserOverrides: () -> Unit,
-    onChangeUserPage: (UserDictionaryLayer, Int) -> Unit,
-    onChangeOverridePage: (Int) -> Unit,
-    userDictSort: UserDictionarySort,
-    userDictSearch: String,
-    onChangeUserDictSort: (UserDictionarySort) -> Unit,
-    onChangeUserDictSearch: (String) -> Unit,
 ) {
     val userState = library?.userDictionary
     if (library?.authorized == false) {
@@ -363,7 +296,15 @@ private fun UserDictionaryTab(
             )
         }
     }
+}
 
+@Composable
+internal fun UserDictionaryFilters(
+    userDictSort: UserDictionarySort,
+    userDictSearch: String,
+    onChangeUserDictSort: (UserDictionarySort) -> Unit,
+    onChangeUserDictSearch: (String) -> Unit,
+) {
     SectionCard("查找与排序") {
         SupportingText("搜索会同时筛选下方两层词条，匹配拼音或文字；排序决定每层的展示顺序。")
         var query by rememberSaveable { mutableStateOf(userDictSearch) }
@@ -398,23 +339,34 @@ private fun UserDictionaryTab(
             }
         }
     }
+}
 
+@Composable
+internal fun UserDictionaryPages(
+    userState: UserDictionaryState?,
+    userDictSearch: String,
+    onDeleteUserEntry: (UserDictionaryLayer, UserDictionaryEntry) -> Unit,
+    onDeleteUserOverride: (CandidateOverrideEntry) -> Unit,
+    onClearUserOverrides: () -> Unit,
+    onChangeUserPage: (UserDictionaryLayer, Int) -> Unit,
+    onChangeOverridePage: (Int) -> Unit,
+) {
     if (userState != null) {
         val trimmedSearch = userDictSearch.trim()
         val searchEmptyText =
             if (trimmedSearch.isEmpty()) null else "没有匹配「$trimmedSearch」的词条"
-        UserDictionaryLayerCard(
-            page = userState.permanentPage,
-            emptyText = searchEmptyText ?: userState.permanentPage.layer.emptyText,
-            onDeleteEntry = { entry -> onDeleteUserEntry(UserDictionaryLayer.Permanent, entry) },
-            onChangePage = { page -> onChangeUserPage(UserDictionaryLayer.Permanent, page) },
-        )
-        UserDictionaryLayerCard(
-            page = userState.frequencyPage,
-            emptyText = searchEmptyText ?: userState.frequencyPage.layer.emptyText,
-            onDeleteEntry = { entry -> onDeleteUserEntry(UserDictionaryLayer.Frequency, entry) },
-            onChangePage = { page -> onChangeUserPage(UserDictionaryLayer.Frequency, page) },
-        )
+        UserDictionaryLayer.entries.forEach { layer ->
+            UserDictionaryLayerCard(
+                layer = layer,
+                page = when (layer) {
+                    UserDictionaryLayer.Permanent -> userState.permanentPage
+                    UserDictionaryLayer.Frequency -> userState.frequencyPage
+                },
+                emptyText = searchEmptyText ?: layer.emptyText,
+                onDeleteEntry = { entry -> onDeleteUserEntry(layer, entry) },
+                onChangePage = { page -> onChangeUserPage(layer, page) },
+            )
+        }
         CandidateOverrideCard(
             page = userState.overrides,
             onDeleteEntry = onDeleteUserOverride,
@@ -430,13 +382,13 @@ private fun UserDictionaryTab(
 
 @Composable
 private fun UserDictionaryLayerCard(
-    page: UserDictionaryPageData,
+    layer: UserDictionaryLayer,
+    page: Page<UserDictionaryEntry>,
     emptyText: String,
     onDeleteEntry: (UserDictionaryEntry) -> Unit,
     onChangePage: (Int) -> Unit,
 ) {
-    val pageCount = if (page.totalCount <= 0) 0 else ((page.totalCount - 1) / USER_DICT_PAGE_SIZE + 1).toInt()
-    SectionCard(page.layer.title) {
+    SectionCard(layer.title) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
@@ -472,7 +424,7 @@ private fun UserDictionaryLayerCard(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Text(
-                                "${page.layer.frequencyHeader}：${entry.frequency?.let(::formatRows) ?: "—"}",
+                                "${layer.frequencyHeader}：${entry.frequency?.let(::formatRows) ?: "—"}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -486,34 +438,39 @@ private fun UserDictionaryLayerCard(
             }
         }
         HorizontalDivider()
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SupportingText("第 ${if (pageCount > 0) page.pageIndex + 1 else 0} / $pageCount 页")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = { onChangePage(page.pageIndex - 1) },
-                    enabled = page.pageIndex > 0,
-                ) { Text("上一页") }
-                OutlinedButton(
-                    onClick = { onChangePage(page.pageIndex + 1) },
-                    enabled = page.pageIndex + 1 < pageCount,
-                ) { Text("下一页") }
-            }
+        PageControls(page, onChangePage)
+    }
+}
+
+@Composable
+private fun PageControls(page: Page<*>, onChangePage: (Int) -> Unit) {
+    val pageCount = page.pageCount
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SupportingText("第 ${if (pageCount > 0) page.pageIndex + 1 else 0} / $pageCount 页")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { onChangePage(page.pageIndex - 1) },
+                enabled = page.pageIndex > 0,
+            ) { Text("上一页") }
+            OutlinedButton(
+                onClick = { onChangePage(page.pageIndex + 1) },
+                enabled = page.pageIndex + 1 < pageCount,
+            ) { Text("下一页") }
         }
     }
 }
 
 @Composable
 private fun CandidateOverrideCard(
-    page: CandidateOverridePageData,
+    page: Page<CandidateOverrideEntry>,
     onDeleteEntry: (CandidateOverrideEntry) -> Unit,
     onClearAll: () -> Unit,
     onChangePage: (Int) -> Unit,
 ) {
-    val pageCount = if (page.totalCount <= 0) 0 else ((page.totalCount - 1) / USER_DICT_PAGE_SIZE + 1).toInt()
     SectionCard("候选屏蔽与置顶") {
         SupportingText("在输入法候选词上长按可选择屏蔽、置顶或提高/降低词频；屏蔽的候选不再出现，置顶的候选排在最前。")
         Row(
@@ -566,28 +523,12 @@ private fun CandidateOverrideCard(
             }
         }
         HorizontalDivider()
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SupportingText("第 ${if (pageCount > 0) page.pageIndex + 1 else 0} / $pageCount 页")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = { onChangePage(page.pageIndex - 1) },
-                    enabled = page.pageIndex > 0,
-                ) { Text("上一页") }
-                OutlinedButton(
-                    onClick = { onChangePage(page.pageIndex + 1) },
-                    enabled = page.pageIndex + 1 < pageCount,
-                ) { Text("下一页") }
-            }
-        }
+        PageControls(page, onChangePage)
     }
 }
 
 @Composable
-private fun StatusAndGuideTab(
+internal fun StatusAndGuideTab(
     library: LibraryState?,
     onAuthorize: () -> Unit,
     onOpenFcitx: () -> Unit,

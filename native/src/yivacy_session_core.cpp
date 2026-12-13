@@ -17,6 +17,11 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#else
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 
 namespace yivacy {
@@ -96,6 +101,36 @@ std::string pathToUtf8(const std::filesystem::path &path) {
     return path.string();
 #endif
 }
+
+// A nonempty sidecar can contain committed/recoverable data. An unrecognized
+// filesystem object or failed stat is also a reason not to replace the database.
+std::error_code checkEmptyOrMissing(const std::filesystem::path &path) {
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec == std::errc::no_such_file_or_directory) {
+        return {};
+    }
+    if (ec) {
+        return ec;
+    }
+    return size == 0 ? std::error_code{} : std::make_error_code(std::errc::device_or_resource_busy);
+}
+
+#if !defined(_WIN32)
+std::error_code syncPath(const std::filesystem::path &path, int extraFlags = 0) {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | extraFlags);
+    if (fd < 0) {
+        return {errno, std::generic_category()};
+    }
+    int rc;
+    do {
+        rc = ::fsync(fd);
+    } while (rc < 0 && errno == EINTR);
+    const int syncErrno = rc < 0 ? errno : 0;
+    (void)::close(fd);
+    return {syncErrno, std::generic_category()};
+}
+#endif
 
 bool isReadableRegularFile(const std::filesystem::path &path) {
     std::error_code ec;
@@ -287,6 +322,70 @@ int computeUtcOffsetMinutes(const std::tm &localTm, std::time_t now) {
 }
 
 } // namespace
+
+bool hasReadyPendingUserDb(const std::filesystem::path &userDir) {
+    if (userDir.empty()) {
+        return false;
+    }
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(userDir / "user.db.pending", ec);
+    return !ec && size >= 100;
+}
+
+PendingUserDbResult applyPendingUserDb(const std::filesystem::path &userDir) {
+    if (!hasReadyPendingUserDb(userDir)) {
+        return {};
+    }
+    const auto pending = userDir / "user.db.pending";
+    const auto live = userDir / "user.db";
+    // Closing the last SQLite connection normally checkpoints and deletes the
+    // WAL and SHM. If recovery data remains, keep both databases intact and let
+    // reopening the original store recover it. The next activation can retry.
+    for (const char *name :
+         {"user.db-wal", "user.db-journal", "user.db.pending-wal", "user.db.pending-journal"}) {
+        if (const auto ec = checkEmptyOrMissing(userDir / name)) {
+            return {false, ec};
+        }
+    }
+
+#if !defined(_WIN32)
+    if (const auto ec = syncPath(pending)) {
+        return {false, ec};
+    }
+#endif
+    // SHM is a rebuildable index; remove it only after verifying there is no
+    // WAL data to recover. Any removal failure leaves both database files intact.
+    for (const char *name : {"user.db-wal", "user.db-shm", "user.db-journal"}) {
+        const auto sidecar = userDir / name;
+        std::error_code ec;
+        std::filesystem::remove(sidecar, ec);
+        if (ec) {
+            return {false, ec};
+        }
+    }
+
+    // The two files share a directory. Never unlink the live database first.
+#if defined(_WIN32)
+    if (!::MoveFileExW(pending.c_str(), live.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        return {false, {static_cast<int>(::GetLastError()), std::system_category()}};
+    }
+    return {true, {}};
+#else
+    // Persist the removal of the old sidecars before the new database could
+    // reach disk under the live name, even if power is lost right after rename.
+    if (const auto ec = syncPath(userDir, O_DIRECTORY)) {
+        return {false, ec};
+    }
+    std::error_code ec;
+    std::filesystem::rename(pending, live, ec);
+    if (ec) {
+        return {false, ec};
+    }
+    // Persist the directory entry as well as the file contents on Android.
+    return {true, syncPath(userDir, O_DIRECTORY)};
+#endif
+}
+
 
 std::string engineVersion() {
     const char *ver = yivacy_ffi_engine_version();
@@ -546,54 +645,41 @@ void CandidateWorker::submit(Job job) {
     if (!job.query) {
         return;
     }
-    YivacyCandidateQuery *superseded = nullptr;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopping_) {
-            superseded = job.query;
-        } else {
-            if (pending_.has_value()) {
-                superseded = pending_->query;
-            }
-            pending_ = job;
+            return;
         }
-    }
-    if (superseded) {
-        yivacy_query_destroy(superseded);
+        // The parameter owns the superseded query and releases it after unlocking.
+        std::swap(pending_, job);
     }
     cv_.notify_one();
 }
 
 void CandidateWorker::clearPending() {
-    YivacyCandidateQuery *superseded = nullptr;
+    QueryPtr dropped;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (pending_.has_value()) {
-            superseded = pending_->query;
-            pending_.reset();
-        }
-    }
-    if (superseded) {
-        yivacy_query_destroy(superseded);
+        dropped = std::move(pending_.query);
     }
 }
 
+void CandidateWorker::waitUntilIdle() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    cv_.wait(lock, [this]() { return !runningQuery_ && !pending_.query; });
+}
+
 void CandidateWorker::shutdown() {
-    YivacyCandidateQuery *superseded = nullptr;
+    QueryPtr dropped;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopping_) {
             return;
         }
         stopping_ = true;
-        if (pending_.has_value()) {
-            superseded = pending_->query;
-            pending_.reset();
-        }
+        dropped = std::move(pending_.query);
     }
-    if (superseded) {
-        yivacy_query_destroy(superseded);
-    }
+    dropped.reset();
     cv_.notify_all();
     if (thread_.joinable()) {
         thread_.join();
@@ -605,22 +691,23 @@ void CandidateWorker::runLoop() {
         Job job;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            cv_.wait(lock, [this]() { return stopping_ || pending_.has_value(); });
+            cv_.wait(lock, [this]() { return stopping_ || pending_.query; });
             if (stopping_) {
-                if (pending_.has_value()) {
-                    yivacy_query_destroy(pending_->query);
-                    pending_.reset();
-                }
                 return;
             }
-            job = *pending_;
-            pending_.reset();
+            job = std::move(pending_);
+            runningQuery_ = true;
         }
 
         YivacyCandidateQueryResult *rawResult = nullptr;
         // yivacy_query_run ALWAYS consumes job.query.
-        const uint32_t rc = yivacy_query_run(job.query, &rawResult);
+        const uint32_t rc = yivacy_query_run(job.query.release(), &rawResult);
         QueryResultPtr result(rawResult);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            runningQuery_ = false;
+        }
+        cv_.notify_all();
         if (onComplete_) {
             onComplete_(job.ticket, rc, std::move(result));
         }

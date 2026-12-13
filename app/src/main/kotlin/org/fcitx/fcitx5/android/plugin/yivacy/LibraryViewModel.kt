@@ -11,7 +11,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -28,15 +28,24 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
         private set
 
     private var userDictQuery by mutableStateOf(UserDictionaryQuery())
+    private var pageRead: Job? = null
+    private var requestId = 0L
 
     val userDictSort: UserDictionarySort get() = userDictQuery.sort
     val userDictSearch: String get() = userDictQuery.search
 
     fun refresh(showToastOnDone: Boolean = false) {
         if (progress != null) return
+        val query = beginRequest()
+        val id = requestId
         viewModelScope.launch {
             try {
-                val state = withStorage { readLibraryState(pullRemoteUserDb = true) }
+                val state = withStorage { repository.readState(pullRemoteUserDb = true, query = query) }
+                if (id != requestId) {
+                    // Keep refreshed metadata, but leave the newer dictionary request in charge of its pages.
+                    library = state.copy(userDictionary = library?.userDictionary ?: state.userDictionary)
+                    return@launch
+                }
                 applySnapshot(state)
                 if (showToastOnDone) {
                     notice = Notice.Toast("已从本地与 Fcitx5 刷新状态")
@@ -69,7 +78,6 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
             sort = sort,
             permanentPage = 0,
             frequencyPage = 0,
-            overridePage = 0,
         )
         reloadUserDictionary("筛选用户词典失败")
     }
@@ -80,16 +88,23 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
             search = search,
             permanentPage = 0,
             frequencyPage = 0,
-            overridePage = 0,
         )
         reloadUserDictionary("筛选用户词典失败")
     }
 
+    private fun beginRequest(): UserDictionaryQuery {
+        pageRead?.cancel()
+        requestId++
+        return userDictQuery
+    }
+
     private fun reloadUserDictionary(failureTitle: String) {
-        viewModelScope.launch {
+        val query = beginRequest()
+        pageRead = viewModelScope.launch {
             try {
-                val state = withStorage { readLibraryState(pullRemoteUserDb = false) }
-                applySnapshot(state)
+                val dictionary = withStorage { repository.userDictionary.read(query) }
+                val state = library ?: return@launch
+                applySnapshot(state.copy(userDictionary = dictionary))
             } catch (error: Throwable) {
                 showFailure(failureTitle, error)
             }
@@ -129,39 +144,39 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
     }
 
     fun importUserDictionary(uri: Uri) = perform("正在导入用户词典…", "导入用户词典失败") {
-        repository.importUserDictionary(uri)
+        repository.userDictionary.importUserDictionary(uri)
     }
 
     fun exportUserDictionary(uri: Uri) = perform("正在导出用户词典…", "导出用户词典失败") {
-        repository.exportUserDictionary(uri)
+        repository.userDictionary.exportUserDictionary(uri)
     }
 
     fun exportUserData(uri: Uri) = perform("正在导出用户数据备份…", "导出用户数据失败") {
-        repository.exportUserData(uri)
+        repository.userDictionary.exportUserData(uri)
     }
 
     fun importUserData(uri: Uri) = perform("正在合并用户数据备份…", "恢复用户数据失败") {
-        repository.importUserData(uri)
+        repository.userDictionary.importUserData(uri)
     }
 
     fun deleteUserEntry(layer: UserDictionaryLayer, code: String, text: String) =
         perform("正在删除词条…", "删除词条失败") {
-            repository.deleteUserEntry(layer, code, text)
+            repository.userDictionary.deleteUserEntry(layer, code, text)
         }
 
     fun clearUserDictionary(scope: UserDictionaryClearScope) =
         perform("正在清空用户词典…", "清空用户词典失败") {
-            repository.clearUserDictionary(scope)
+            repository.userDictionary.clearUserDictionary(scope)
         }
 
     fun deleteUserOverride(entry: CandidateOverrideEntry) =
         perform("正在取消候选屏蔽或置顶…", "删除候选屏蔽或置顶失败") {
-            repository.deleteUserOverride(entry.code, entry.text)
+            repository.userDictionary.deleteUserOverride(entry.code, entry.text)
         }
 
     fun clearUserOverrides() =
         perform("正在清空候选屏蔽与置顶…", "清空候选屏蔽与置顶失败") {
-            repository.clearUserOverrides()
+            repository.userDictionary.clearUserOverrides()
         }
 
     fun dismissNotice() {
@@ -175,9 +190,6 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
     fun showFailure(title: String, error: Throwable) {
         notice = failureNotice(title, error)
     }
-
-    private fun readLibraryState(pullRemoteUserDb: Boolean): LibraryState =
-        repository.readState(pullRemoteUserDb, userDictQuery)
 
     private fun applySnapshot(state: LibraryState) {
         library = state
@@ -196,6 +208,7 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
     ) {
         if (progress != null) return
         progress = message
+        val query = beginRequest()
         viewModelScope.launch {
             try {
                 val (result, snapshot) = withStorage {
@@ -205,7 +218,7 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
                         failureNotice(failureTitle, error)
                     }
                     try {
-                        result to readLibraryState(pullRemoteUserDb)
+                        result to repository.readState(pullRemoteUserDb, query)
                     } catch (error: Throwable) {
                         val refreshError = failureNotice("读取词库与模型状态失败", error)
                         (if (result is Notice.Error) result else refreshError) to null
@@ -219,13 +232,9 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
         }
     }
 
-    private suspend fun <T> withStorage(action: suspend () -> T): T = withContext(Dispatchers.IO) {
-        storageMutex.withLock {
-            ensureActive()
-            // Hold the lock through compilation, SAF operations, and cleanup.
-            action()
-        }
-    }
+    // Queue on the main thread in request order, then do the work on IO under the lock.
+    private suspend fun <T> withStorage(action: suspend () -> T): T =
+        storageMutex.withLock { withContext(Dispatchers.IO) { action() } }
 
     private fun failureNotice(title: String, error: Throwable): Notice.Error {
         if (error is CancellationException) throw error

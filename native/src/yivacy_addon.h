@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,42 +33,39 @@ struct FileSignature {
     uintmax_t size = 0;
     int64_t mtime_ns = 0;
 
-    bool operator==(const FileSignature &) const = default;
+    bool operator==(const FileSignature &other) const {
+        // Non-regular/unavailable resources all count as missing for reloads.
+        return exists == other.exists &&
+               (!exists || (path == other.path && size == other.size && mtime_ns == other.mtime_ns));
+    }
 };
 
-/// What the currently open engine was built from; a mismatch with the live
-/// state means the engine is stale and must be reopened.
-struct LoadedEngineConfig {
+/// Requested resources and parameters, before any engine-open fallback.
+struct EngineConfigSnapshot {
     FileSignature dictSig;
     FileSignature octagramSig;
     RuntimeParameters params;
 
-    bool operator==(const LoadedEngineConfig &) const = default;
+    bool operator==(const EngineConfigSnapshot &) const = default;
 };
 
 class YivacyCandidateWord final : public fcitx::CandidateWord {
 public:
     YivacyCandidateWord(YivacyAddon *addon,
-                        uint32_t candidateId,
-                        std::string text,
-                        std::string code,
-                        uint32_t attributesMask,
-                        uint32_t source,
+                        const YivacyCandidateView &candidate,
                         const char *annotation);
 
     void select(fcitx::InputContext *inputContext) const override;
 
     uint32_t candidateId() const noexcept { return candidateId_; }
-    const std::string &code() const noexcept { return code_; }
+    bool actionable() const noexcept { return actionable_; }
     uint32_t attributesMask() const noexcept { return attributesMask_; }
-    uint32_t source() const noexcept { return source_; }
 
 private:
     YivacyAddon *addon_;
     uint32_t candidateId_;
-    std::string code_;
     uint32_t attributesMask_;
-    uint32_t source_;
+    bool actionable_;
 };
 
 class YivacyState final : public fcitx::InputContextProperty {
@@ -81,31 +79,20 @@ public:
     void commitInterrupted();
     void destroySession();
 
-    uint64_t sessionToken() const noexcept { return sessionToken_; }
     QueryTicket issueTicket() noexcept {
         return {sessionToken_, engineGeneration_, ++querySeq_};
     }
     /// True when no newer query was issued and the session was not reset since `ticket`.
-    bool isLatest(const QueryTicket &ticket) const noexcept {
+    bool accepts(const QueryTicket &ticket) const noexcept {
         return ticket.session_token == sessionToken_ && ticket.query_seq == querySeq_;
     }
     bool isComposing() const noexcept { return composing_; }
 
-    void renderSnapshot(const YivacySnapshot *snapshot, bool updateCandidates);
+    void renderSnapshot(const YivacySnapshotView *view, bool updateCandidates);
     void clearUi();
 
     /// Next-character predictions shown while no composition is active.
-    bool hasPredictions() const noexcept { return !predictions_.empty(); }
-    const std::vector<std::string> &predictions() const noexcept { return predictions_; }
-    const std::string &predictionContext() const noexcept { return predictionContext_; }
-    void setPredictions(std::vector<std::string> predictions, std::string context) noexcept {
-        predictions_ = std::move(predictions);
-        predictionContext_ = std::move(context);
-    }
-    void clearPredictionState() noexcept {
-        predictions_.clear();
-        predictionContext_.clear();
-    }
+    bool hasPredictions() const;
 
     /// Returns whether the next quote of `single` should be the closing one,
     /// then flips the toggle for the opposite quote character.
@@ -127,8 +114,6 @@ private:
     bool candidatesCurrent_ = false;
     bool nextSingleQuoteClosing_ = false;
     bool nextDoubleQuoteClosing_ = false;
-    std::vector<std::string> predictions_;
-    std::string predictionContext_;
 };
 
 class YivacyAddon final : public fcitx::InputMethodEngineV3 {
@@ -167,16 +152,18 @@ public:
     void applyCandidateAction(fcitx::InputContext *ic, uint32_t candidateId, uint32_t action);
     void adjustCandidateCount(fcitx::InputContext *ic, uint32_t candidateId, int64_t delta);
     void requestPredictions(fcitx::InputContext *ic, const std::string &committedSuffix);
-    void selectPrediction(fcitx::InputContext *ic, const std::string &text);
+    void selectPrediction(fcitx::InputContext *ic, const fcitx::CandidateWord &word);
     void scheduleCandidateQuery(YivacyState *state);
 
 private:
     bool canPredict() const noexcept {
         return engine_ && rerankerActive_ && *config_.predictionEnabled;
     }
+    void runCandidateAction(fcitx::InputContext *ic, uint32_t id, auto operation,
+                            auto value, const char *description);
     void clearAllPredictionUis();
-    void predictForContext(fcitx::InputContext *ic, YivacyState *state, const std::string &context);
-    void clearPredictionUi(fcitx::InputContext *ic, YivacyState *state);
+    bool predictForContext(fcitx::InputContext *ic, std::string context);
+    void clearPredictionUi(fcitx::InputContext *ic);
     void initStatusActions();
     std::unique_ptr<fcitx::SimpleAction> registerToggleAction(
         fcitx::UserInterfaceManager &uiManager,
@@ -184,6 +171,10 @@ private:
         const char *shortText,
         const char *longText,
         std::function<void()> onActivated);
+    std::array<fcitx::SimpleAction *, 4> toggleActions() const noexcept {
+        return {emojiAction_.get(), symbolAction_.get(), predictionAction_.get(),
+                punctuationAction_.get()};
+    }
     void registerStatusActionsOnIc(fcitx::InputContext *ic);
     bool isCurrentEngineFor(fcitx::InputContext *ic) const;
     void updateActionStates(bool notifyIcs = true);
@@ -194,13 +185,13 @@ private:
     void toggleSymbol();
     void togglePrediction();
     void toggleChinesePunctuation();
-    void saveConfigAndReopen();
-    void reloadIfDataChanged();
-    LoadedEngineConfig currentEngineConfig() const;
+    void saveConfigAndApply(bool checkEngine = true);
+    void reloadIfDataChanged(bool checkPendingUserDb = false);
+    EngineConfigSnapshot currentEngineConfig() const;
 
-    void applyConfig();
-    void openEngineFromConfig();
-    void destroyAllSessions();
+    void applyConfig(bool checkEngine = true);
+    void openEngineFromConfig(EngineConfigSnapshot snapshot);
+    void destroyAllSessions(bool cancelQueries = false);
     void syncSurroundingText(fcitx::InputContext *ic);
     void cancelComposition(YivacyState *state);
     void applyEditAndSchedule(YivacyState *state,
@@ -232,7 +223,7 @@ private:
     std::vector<fcitx::ScopedConnection> actionConnections_;
     std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> surroundingTextConn_;
     OpenCCProfileOption lastTraditionalProfile_ = OpenCCProfileOption::S2T;
-    std::optional<LoadedEngineConfig> loadedEngine_;
+    std::optional<EngineConfigSnapshot> loadedEngine_;
 };
 
 class YivacyAddonFactory final : public fcitx::AddonFactory {

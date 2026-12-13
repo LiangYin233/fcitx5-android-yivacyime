@@ -20,6 +20,11 @@ import java.io.IOException
 
 private const val COMPILE = 1
 private const val RESULT = 2
+private const val KEY_SOURCE = "source"
+private const val KEY_IMAGE = "image"
+private const val KEY_MANIFEST = "manifest"
+private const val KEY_RESULT = "result"
+private const val KEY_ERROR = "error"
 
 internal class DictionaryCompileService : Service() {
     private val worker = HandlerThread("YivacyDictionaryCompiler")
@@ -39,23 +44,20 @@ internal class DictionaryCompileService : Service() {
 
     private fun handleRequest(request: Message): Boolean {
         if (request.what != COMPILE) return false
-        val response = Message.obtain(null, RESULT).apply {
-            data = try {
-                Bundle().apply {
-                    putString(
-                        "result",
-                        YivacyDictCompiler.compileDirectory(
-                            File(checkNotNull(request.data.getString("source"))),
-                            File(checkNotNull(request.data.getString("image"))),
-                            File(checkNotNull(request.data.getString("manifest"))),
-                        ),
-                    )
-                }
-            } catch (error: Exception) {
-                Log.e("YivacyPlugin", "词库编译失败", error)
-                Bundle().apply { putString("error", error.message ?: "词库编译失败") }
-            }
+        val payload = Bundle()
+        try {
+            val input = request.data
+            val result = YivacyDictCompiler.compileDirectory(
+                checkNotNull(input.getString(KEY_SOURCE)),
+                checkNotNull(input.getString(KEY_IMAGE)),
+                checkNotNull(input.getString(KEY_MANIFEST)),
+            ) ?: throw IOException("词库编译未返回结果")
+            payload.putString(KEY_RESULT, result)
+        } catch (error: Exception) {
+            Log.e("YivacyPlugin", "词库编译失败", error)
+            payload.putString(KEY_ERROR, error.message ?: "词库编译失败")
         }
+        val response = Message.obtain(null, RESULT).apply { data = payload }
         try {
             request.replyTo.send(response)
         } catch (_: RemoteException) {
@@ -74,11 +76,11 @@ internal suspend fun compileDictionaryInService(
     val result = CompletableDeferred<String>()
     val reply = Messenger(Handler(Looper.getMainLooper()) { message ->
         if (message.what != RESULT) return@Handler false
-        val payload = message.data.getString("result")
+        val payload = message.data.getString(KEY_RESULT)
         if (payload != null) {
             result.complete(payload)
         } else {
-            result.completeExceptionally(IOException(message.data.getString("error")))
+            result.completeExceptionally(IOException(message.data.getString(KEY_ERROR)))
         }
         true
     })
@@ -88,9 +90,9 @@ internal suspend fun compileDictionaryInService(
             val request = Message.obtain(null, COMPILE).apply {
                 replyTo = reply
                 data = Bundle().apply {
-                    putString("source", source.absolutePath)
-                    putString("image", image.absolutePath)
-                    putString("manifest", manifest.absolutePath)
+                    putString(KEY_SOURCE, source.absolutePath)
+                    putString(KEY_IMAGE, image.absolutePath)
+                    putString(KEY_MANIFEST, manifest.absolutePath)
                 }
             }
             try {

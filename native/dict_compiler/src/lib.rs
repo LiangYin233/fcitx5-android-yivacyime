@@ -64,15 +64,6 @@ unsafe fn read_required_str(ptr: *const c_char) -> Result<String, &'static str> 
         .map_err(|_| "字符串不是有效的 UTF-8 编码")
 }
 
-unsafe fn read_optional_str(ptr: *const c_char) -> Result<String, &'static str> {
-    if ptr.is_null() {
-        Ok(String::new())
-    } else {
-        // SAFETY: `ptr` is non-null and the caller supplies a readable string.
-        unsafe { read_required_str(ptr) }
-    }
-}
-
 fn json_to_cstring(value: Value) -> *mut c_char {
     // JSON escaping guarantees that any NUL in a value is encoded as an escape sequence.
     CString::new(value.to_string()).map_or(std::ptr::null_mut(), CString::into_raw)
@@ -374,56 +365,97 @@ pub extern "C" fn yivacy_dict_engine_version() -> *mut c_char {
     json_to_cstring(json!({"ok": true, "version": env!("YIVACY_ENGINE_VERSION")}))
 }
 
-fn user_dict_counts_impl(db_path: &Path) -> Result<Value, Value> {
-    if !db_path.is_file() {
-        return Ok(json!({"ok": true, "permanent_count": 0, "frequency_count": 0}));
+fn read_clamped_page(
+    requested_page: u64,
+    page_size: u8,
+    mut read: impl FnMut(u64) -> Result<(u64, Value), Value>,
+) -> Result<(u64, Value), Value> {
+    let size = u64::from(page_size);
+    let (mut total_count, mut entries) =
+        read(requested_page.saturating_mul(size).min(i64::MAX as u64))?;
+    let page_index = requested_page.min(total_count.saturating_sub(1) / size);
+    if page_index != requested_page && total_count > 0 {
+        (total_count, entries) = read(page_index * size)?;
     }
-    let store = open_user_store(db_path)?;
-    let permanent = store
-        .dictionary_page(
-            UserDictionaryLayer::Permanent,
-            0,
-            0,
-            UserDictionarySort::Alphabetical,
-            String::new(),
-        )
-        .map_err(|err| error_json(format!("读取用户词典计数失败（{:?}）", err.code())))?;
-    let frequency = store
-        .dictionary_page(
-            UserDictionaryLayer::Frequency,
-            0,
-            0,
-            UserDictionarySort::Alphabetical,
-            String::new(),
-        )
-        .map_err(|err| error_json(format!("读取调频词典计数失败（{:?}）", err.code())))?;
-    Ok(json!({
-        "ok": true,
-        "permanent_count": permanent.total_count,
-        "frequency_count": frequency.total_count,
-    }))
+    Ok((
+        total_count,
+        json!({"total_count": total_count, "page_index": page_index, "entries": entries}),
+    ))
 }
 
-fn user_dict_page_impl(
+fn user_dictionary_state_impl(
     db_path: &Path,
-    layer: UserDictionaryLayer,
-    offset: u64,
+    pages: [u64; 3],
     page_size: u8,
     sort: UserDictionarySort,
     search: &str,
 ) -> Result<Value, Value> {
-    if !db_path.is_file() {
-        return Ok(json!({"ok": true, "total_count": 0, "entries": []}));
+    if page_size == 0 {
+        return Err(error_json("分页大小必须大于零"));
     }
+    if !db_path.is_file() {
+        let empty = json!({"total_count": 0, "page_index": 0, "entries": []});
+        return Ok(json!({
+            "ok": true,
+            "permanent_count": 0,
+            "frequency_count": 0,
+            "permanent": empty,
+            "frequency": empty,
+            "overrides": empty,
+        }));
+    }
+
     let store = open_user_store(db_path)?;
-    let page = store
-        .dictionary_page(layer, offset, page_size, sort, search.to_owned())
-        .map_err(|err| error_json(format!("读取用户词典分页失败（{:?}）", err.code())))?;
+    let search = search.trim();
+    let read_layer = |layer, requested| {
+        read_clamped_page(requested, page_size, |offset| {
+            let page = store
+                .dictionary_page(layer, offset, page_size, sort, search.to_owned())
+                .map_err(|err| error_json(format!("读取用户词典分页失败（{:?}）", err.code())))?;
+            Ok((page.total_count, json!(page.entries)))
+        })
+    };
+    let (permanent_count, permanent) = read_layer(UserDictionaryLayer::Permanent, pages[0])?;
+    let (frequency_count, frequency) = read_layer(UserDictionaryLayer::Frequency, pages[1])?;
+    let (_, overrides) = read_clamped_page(pages[2], page_size, |offset| {
+        let page = store
+            .override_page(offset, page_size)
+            .map_err(|err| error_json(format!("读取候选覆盖分页失败（{:?}）", err.code())))?;
+        Ok((page.total_count, json!(page.entries)))
+    })?;
+
+    let count = |layer, filtered_count, label| {
+        if search.is_empty() {
+            return Ok(filtered_count);
+        }
+        store
+            .dictionary_page(layer, 0, 0, sort, String::new())
+            .map(|page| page.total_count)
+            .map_err(|err| error_json(format!("读取{label}计数失败（{:?}）", err.code())))
+    };
     Ok(json!({
         "ok": true,
-        "total_count": page.total_count,
-        "entries": page.entries,
+        "permanent_count": count(UserDictionaryLayer::Permanent, permanent_count, "用户词典")?,
+        "frequency_count": count(UserDictionaryLayer::Frequency, frequency_count, "调频词典")?,
+        "permanent": permanent,
+        "frequency": frequency,
+        "overrides": overrides,
     }))
+}
+
+fn update_existing_store<T>(
+    db_path: &Path,
+    update: impl FnOnce(&LearningStore) -> Result<T, Value>,
+) -> Result<Value, Value> {
+    if !db_path.is_file() {
+        return Ok(json!({"ok": true}));
+    }
+    let store = open_user_store(db_path)?;
+    update(&store)?;
+    store
+        .flush()
+        .map_err(|err| error_json(format!("保存用户词典失败（{:?}）", err.code())))?;
+    Ok(json!({"ok": true}))
 }
 
 fn user_dict_delete_impl(
@@ -432,82 +464,35 @@ fn user_dict_delete_impl(
     code: String,
     text: String,
 ) -> Result<Value, Value> {
-    if !db_path.is_file() {
-        return Ok(json!({"ok": true}));
-    }
-    let store = open_user_store(db_path)?;
-    store
-        .delete_dictionary_entry(layer, code, text)
-        .map_err(|err| error_json(format!("删除词条失败（{:?}）", err.code())))?;
-    store
-        .flush()
-        .map_err(|err| error_json(format!("保存用户词典失败（{:?}）", err.code())))?;
-    Ok(json!({"ok": true}))
+    update_existing_store(db_path, |store| {
+        store
+            .delete_dictionary_entry(layer, code, text)
+            .map_err(|err| error_json(format!("删除词条失败（{:?}）", err.code())))
+    })
 }
 
 fn user_dict_clear_impl(db_path: &Path, scope: UserDictionaryClearScope) -> Result<Value, Value> {
-    if !db_path.is_file() {
-        return Ok(json!({"ok": true}));
-    }
-    let store = open_user_store(db_path)?;
-    store
-        .clear_dictionary(scope)
-        .map_err(|err| error_json(format!("清空用户词典失败（{:?}）", err.code())))?;
-    store
-        .flush()
-        .map_err(|err| error_json(format!("保存用户词典失败（{:?}）", err.code())))?;
-    Ok(json!({"ok": true}))
+    update_existing_store(db_path, |store| {
+        store
+            .clear_dictionary(scope)
+            .map_err(|err| error_json(format!("清空用户词典失败（{:?}）", err.code())))
+    })
 }
 
-fn user_override_page_impl(
-    db_path: &Path,
-    offset: u64,
-    page_size: u8,
-) -> Result<Value, Value> {
-    if !db_path.is_file() {
-        return Ok(json!({"ok": true, "total_count": 0, "entries": []}));
-    }
-    let store = open_user_store(db_path)?;
-    let page = store
-        .override_page(offset, page_size)
-        .map_err(|err| error_json(format!("读取候选覆盖分页失败（{:?}）", err.code())))?;
-    Ok(json!({
-        "ok": true,
-        "total_count": page.total_count,
-        "entries": page.entries,
-    }))
-}
-
-fn user_override_clear_impl(
-    db_path: &Path,
-    code: String,
-    text: String,
-) -> Result<Value, Value> {
-    if !db_path.is_file() {
-        return Ok(json!({"ok": true}));
-    }
-    let store = open_user_store(db_path)?;
-    store
-        .clear_override(code, text)
-        .map_err(|err| error_json(format!("删除候选覆盖失败（{:?}）", err.code())))?;
-    store
-        .flush()
-        .map_err(|err| error_json(format!("保存用户词典失败（{:?}）", err.code())))?;
-    Ok(json!({"ok": true}))
+fn user_override_clear_impl(db_path: &Path, code: String, text: String) -> Result<Value, Value> {
+    update_existing_store(db_path, |store| {
+        store
+            .clear_override(code, text)
+            .map_err(|err| error_json(format!("删除候选覆盖失败（{:?}）", err.code())))
+    })
 }
 
 fn user_override_clear_all_impl(db_path: &Path) -> Result<Value, Value> {
-    if !db_path.is_file() {
-        return Ok(json!({"ok": true}));
-    }
-    let store = open_user_store(db_path)?;
-    store
-        .clear_all_overrides()
-        .map_err(|err| error_json(format!("清空候选覆盖失败（{:?}）", err.code())))?;
-    store
-        .flush()
-        .map_err(|err| error_json(format!("保存用户词典失败（{:?}）", err.code())))?;
-    Ok(json!({"ok": true}))
+    update_existing_store(db_path, |store| {
+        store
+            .clear_all_overrides()
+            .map_err(|err| error_json(format!("清空候选覆盖失败（{:?}）", err.code())))
+    })
 }
 
 fn user_dict_import_yaml_impl(
@@ -592,35 +577,29 @@ fn user_dict_merge_json_impl(db_path: &Path, json_path: &Path) -> Result<Value, 
 }
 
 /// # Safety
-/// `db_path` must be a readable NUL-terminated UTF-8 path.
+/// `db_path` and `search` must be readable NUL-terminated UTF-8 strings.
 #[no_mangle]
-pub unsafe extern "C" fn yivacy_user_dict_counts(db_path: *const c_char) -> *mut c_char {
-    run_json_op("读取用户词典统计发生异常", || {
-        // SAFETY: Caller supplies NUL-terminated UTF-8 string.
-        let path = unsafe { read_required_path(db_path) }.map_err(error_json)?;
-        user_dict_counts_impl(&path)
-    })
-}
-
-/// # Safety
-/// `db_path` must be a readable NUL-terminated UTF-8 path; `search` may be null
-/// or a NUL-terminated UTF-8 string.
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_user_dict_page(
+pub unsafe extern "C" fn yivacy_user_dictionary_state(
     db_path: *const c_char,
-    layer: u32,
-    offset: u64,
+    permanent_page: u64,
+    frequency_page: u64,
+    override_page: u64,
     page_size: u8,
     sort: u32,
     search: *const c_char,
 ) -> *mut c_char {
-    run_json_op("读取用户词典分页发生异常", || {
+    run_json_op("读取用户词典发生异常", || {
         // SAFETY: Caller supplies NUL-terminated UTF-8 strings.
         let path = unsafe { read_required_path(db_path) }.map_err(error_json)?;
-        let search = unsafe { read_optional_str(search) }.map_err(error_json)?;
-        let layer = parse_layer(layer)?;
+        let search = unsafe { read_required_str(search) }.map_err(error_json)?;
         let sort = parse_sort(sort)?;
-        user_dict_page_impl(&path, layer, offset, page_size, sort, &search)
+        user_dictionary_state_impl(
+            &path,
+            [permanent_page, frequency_page, override_page],
+            page_size,
+            sort,
+            &search,
+        )
     })
 }
 
@@ -656,21 +635,6 @@ pub unsafe extern "C" fn yivacy_user_dict_clear(db_path: *const c_char, scope: u
         let path = unsafe { read_required_path(db_path) }.map_err(error_json)?;
         let scope = parse_clear_scope(scope)?;
         user_dict_clear_impl(&path, scope)
-    })
-}
-
-/// # Safety
-/// `db_path` must be a readable NUL-terminated UTF-8 path.
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_user_override_page(
-    db_path: *const c_char,
-    offset: u64,
-    page_size: u8,
-) -> *mut c_char {
-    run_json_op("读取候选覆盖分页发生异常", || {
-        // SAFETY: Caller supplies NUL-terminated UTF-8 string.
-        let path = unsafe { read_required_path(db_path) }.map_err(error_json)?;
-        user_override_page_impl(&path, offset, page_size)
     })
 }
 
@@ -928,6 +892,35 @@ mod tests {
     }
 
     #[test]
+    fn mutations_do_not_create_a_missing_user_database() {
+        let root = tempfile::tempdir().unwrap();
+        let db = root.path().join("user.db");
+        let ok = json!({"ok": true});
+        assert_eq!(
+            user_dict_delete_impl(&db, UserDictionaryLayer::Permanent, "ni".into(), "N".into())
+                .unwrap(),
+            ok
+        );
+        assert_eq!(
+            user_dict_clear_impl(&db, UserDictionaryClearScope::All).unwrap(),
+            ok
+        );
+        assert_eq!(
+            user_override_clear_impl(&db, "ni".into(), "N".into()).unwrap(),
+            ok
+        );
+        assert_eq!(user_override_clear_all_impl(&db).unwrap(), ok);
+        let page = user_dictionary_state_impl(&db, [7; 3], 8, UserDictionarySort::Alphabetical, "")
+            .unwrap();
+        assert_eq!(
+            page["permanent"],
+            json!({"total_count": 0, "page_index": 0, "entries": []})
+        );
+        assert_eq!(page["overrides"], page["permanent"]);
+        assert!(!db.exists());
+    }
+
+    #[test]
     fn user_dictionary_import_page_export_merge_and_wal_copy() {
         let root = unique_temp_dir("user-dict");
         let src_dir = root.join("dicts");
@@ -961,13 +954,16 @@ mod tests {
         assert_eq!(import_res["frequency_updates"], 1);
         assert_eq!(import_res["duplicates"], 1);
 
-        let counts = user_dict_counts_impl(&db_path).unwrap();
+        let state = |path: &Path| {
+            user_dictionary_state_impl(path, [0; 3], 8, UserDictionarySort::Alphabetical, "")
+        };
+        let counts = state(&db_path).unwrap();
         assert_eq!(counts["permanent_count"], 1);
         assert_eq!(counts["frequency_count"], 1);
 
         let page = |sort: UserDictionarySort, search: &str| {
-            user_dict_page_impl(&db_path, UserDictionaryLayer::Permanent, 0, 8, sort, search)
-                .unwrap()
+            user_dictionary_state_impl(&db_path, [0; 3], 8, sort, search).unwrap()["permanent"]
+                .clone()
         };
         let perm_page = page(UserDictionarySort::Alphabetical, "");
         assert_eq!(perm_page["total_count"], 1);
@@ -977,6 +973,22 @@ mod tests {
         let filtered = page(UserDictionarySort::Frequency, "zao");
         assert_eq!(filtered["total_count"], 1);
         assert_eq!(filtered["entries"][0]["text"], "自造词");
+
+        let clamped = user_dictionary_state_impl(
+            &db_path,
+            [u64::MAX, 99, 99],
+            1,
+            UserDictionarySort::Alphabetical,
+            "zao",
+        )
+        .unwrap();
+        assert_eq!(clamped["permanent_count"], 1);
+        assert_eq!(clamped["frequency_count"], 1);
+        assert_eq!(clamped["permanent"]["page_index"], 0);
+        assert_eq!(clamped["permanent"]["entries"][0]["text"], "自造词");
+        assert_eq!(clamped["frequency"]["total_count"], 0);
+        assert_eq!(clamped["frequency"]["page_index"], 0);
+        assert_eq!(clamped["overrides"]["page_index"], 0);
 
         let unmatched = page(UserDictionarySort::Insertion, "meiyou");
         assert_eq!(unmatched["total_count"], 0);
@@ -1005,30 +1017,18 @@ mod tests {
             .unwrap()["ok"],
             true
         );
-        assert_eq!(
-            user_dict_counts_impl(&db_path).unwrap()["permanent_count"],
-            0
-        );
+        assert_eq!(state(&db_path).unwrap()["permanent_count"], 0);
 
         assert_eq!(
             user_dict_clear_impl(&db_path, UserDictionaryClearScope::All).unwrap()["ok"],
             true
         );
-        assert_eq!(
-            user_dict_counts_impl(&db_path).unwrap()["frequency_count"],
-            0
-        );
+        assert_eq!(state(&db_path).unwrap()["frequency_count"], 0);
 
         let merge_res = user_dict_merge_json_impl(&db_path, &backup_json).unwrap();
         assert_eq!(merge_res["ok"], true);
-        assert_eq!(
-            user_dict_counts_impl(&db_path).unwrap()["permanent_count"],
-            1
-        );
-        assert_eq!(
-            user_dict_counts_impl(&db_path).unwrap()["frequency_count"],
-            1
-        );
+        assert_eq!(state(&db_path).unwrap()["permanent_count"], 1);
+        assert_eq!(state(&db_path).unwrap()["frequency_count"], 1);
 
         // Candidate overrides are listed and cleared through the same store.
         {
@@ -1043,20 +1043,20 @@ mod tests {
                 .unwrap();
             store.flush().unwrap();
         }
-        let override_page = user_override_page_impl(&db_path, 0, 8).unwrap();
+        let override_page = state(&db_path)
+            .map(|response| response["overrides"].clone())
+            .unwrap();
         assert_eq!(override_page["total_count"], 1);
         assert_eq!(override_page["entries"][0]["code"], "zizaoci");
         assert_eq!(override_page["entries"][0]["text"], "自造词");
         assert_eq!(override_page["entries"][0]["kind"], "pinned");
-        let cleared = user_override_clear_impl(
-            &db_path,
-            "zizaoci".to_owned(),
-            "自造词".to_owned(),
-        )
-        .unwrap();
+        let cleared =
+            user_override_clear_impl(&db_path, "zizaoci".to_owned(), "自造词".to_owned()).unwrap();
         assert_eq!(cleared["ok"], true);
         assert_eq!(
-            user_override_page_impl(&db_path, 0, 8).unwrap()["total_count"],
+            state(&db_path)
+                .map(|response| response["overrides"].clone())
+                .unwrap()["total_count"],
             0
         );
 
@@ -1087,7 +1087,7 @@ mod tests {
             if live_wal.is_file() {
                 fs::copy(&live_wal, copied_dir.join("user.db-wal")).unwrap();
             }
-            let copied_counts = user_dict_counts_impl(&copied_db).unwrap();
+            let copied_counts = state(&copied_db).unwrap();
             assert_eq!(copied_counts["permanent_count"], 1);
         }
 

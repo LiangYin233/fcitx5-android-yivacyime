@@ -33,6 +33,49 @@ def _assert_16kb_page_align(readelf: Path, so_file: Path, label: str) -> None:
     )
 
 
+def _verify_native_libs(
+    zf: zipfile.ZipFile, ndk_dir: Path, abi: str, libraries: dict[str, tuple[str, ...]]
+) -> None:
+    prebuilt = next((ndk_dir / "toolchains" / "llvm" / "prebuilt").glob("*"), None)
+    if prebuilt is None:
+        raise FileNotFoundError(f"NDK has no LLVM prebuilt toolchain: {ndk_dir}")
+    suffix = ".exe" if sys.platform == "win32" else ""
+    readelf = prebuilt / "bin" / f"llvm-readelf{suffix}"
+    nm = prebuilt / "bin" / f"llvm-nm{suffix}"
+    for tool in (readelf, nm):
+        if not tool.is_file():
+            raise FileNotFoundError(f"Required NDK tool not found: {tool}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, symbols in libraries.items():
+            entry = f"lib/{abi}/{name}"
+            so_file = Path(tmp) / name
+            so_file.write_bytes(zf.read(entry))
+            if name != "libonnxruntime.so":
+                needed = subprocess.check_output([str(readelf), "-d", str(so_file)], text=True)
+                print(f"=== {entry} NEEDED ===")
+                for line in needed.splitlines():
+                    if "NEEDED" in line:
+                        print(" ", line.strip())
+                if name == "libyivacy.so":
+                    for dep in (
+                        "libFcitx5Core.so", "libFcitx5Config.so", "libFcitx5Utils.so", "libc++_shared.so"
+                    ):
+                        if dep not in needed:
+                            raise AssertionError(f"{entry} missing DT_NEEDED {dep}")
+                elif "libc++_shared.so" in needed or "libFcitx5" in needed:
+                    raise AssertionError(f"{entry} must not depend on libc++_shared.so or libFcitx5")
+            if abi in ("arm64-v8a", "x86_64"):
+                _assert_16kb_page_align(readelf, so_file, entry)
+            exports = subprocess.check_output(
+                [str(nm), "-D", "--defined-only", str(so_file)], text=True
+            )
+            for symbol in symbols:
+                if symbol not in exports:
+                    raise AssertionError(f"{entry} missing exported symbol {symbol}")
+            print(f"Verified exported symbols in {name}: {', '.join(symbols)}")
+
+
 def verify_apk(
     apk_path: Path,
     abi: str,
@@ -45,18 +88,19 @@ def verify_apk(
     with zipfile.ZipFile(apk_path, "r") as zf:
         names = set(zf.namelist())
 
-        expected_so = f"lib/{abi}/libyivacy.so"
-        if expected_so not in names:
-            raise AssertionError(f"Missing {expected_so} in APK")
-
-        expected_dict_jni = f"lib/{abi}/libyivacy_dict_jni.so"
-        if expected_dict_jni not in names:
-            raise AssertionError(f"Missing {expected_dict_jni} in APK")
-
+        libraries = {
+            "libyivacy.so": ("fcitx_addon_factory_instance",),
+            "libyivacy_dict_jni.so": (
+                "Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeCompileDirectory",
+                "Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeValidateBin",
+            ),
+        }
         if expect_reranker:
-            expected_ort = f"lib/{abi}/libonnxruntime.so"
-            if expected_ort not in names:
-                raise AssertionError(f"Missing {expected_ort} in APK")
+            libraries["libonnxruntime.so"] = ("OrtGetApiBase",)
+        for name in libraries:
+            entry = f"lib/{abi}/{name}"
+            if entry not in names:
+                raise AssertionError(f"Missing {entry} in APK")
 
         forbidden = [
             n
@@ -116,80 +160,7 @@ def verify_apk(
             )
 
         if ndk_dir:
-            llvm_bins = list((ndk_dir / "toolchains" / "llvm" / "prebuilt").glob("*"))
-            if llvm_bins:
-                bin_dir = llvm_bins[0] / "bin"
-                readelf = bin_dir / ("llvm-readelf.exe" if sys.platform == "win32" else "llvm-readelf")
-                nm = bin_dir / ("llvm-nm.exe" if sys.platform == "win32" else "llvm-nm")
-                extract_dir_obj = tempfile.TemporaryDirectory()
-                try:
-                    extract_dir = Path(extract_dir_obj.name)
-                    so_file = extract_dir / "libyivacy.so"
-                    so_file.write_bytes(zf.read(expected_so))
-                    if readelf.exists():
-                        out = subprocess.check_output(
-                            [str(readelf), "-d", str(so_file)], text=True
-                        )
-                        print(f"=== {expected_so} NEEDED ===")
-                        for line in out.splitlines():
-                            if "NEEDED" in line:
-                                print(" ", line.strip())
-                        for req_lib in ("libFcitx5Core.so", "libFcitx5Config.so", "libFcitx5Utils.so", "libc++_shared.so"):
-                            if req_lib not in out:
-                                raise AssertionError(f"{expected_so} missing DT_NEEDED {req_lib}")
-                        if abi in ("arm64-v8a", "x86_64"):
-                            _assert_16kb_page_align(readelf, so_file, expected_so)
-                    if nm.exists():
-                        syms = subprocess.check_output(
-                            [str(nm), "-D", "--defined-only", str(so_file)], text=True
-                        )
-                        if "fcitx_addon_factory_instance" not in syms:
-                            raise AssertionError(
-                                f"{expected_so} missing exported symbol fcitx_addon_factory_instance"
-                            )
-                        print("Verified exported symbol: fcitx_addon_factory_instance")
-
-                    dict_jni_file = extract_dir / "libyivacy_dict_jni.so"
-                    dict_jni_file.write_bytes(zf.read(expected_dict_jni))
-                    if readelf.exists():
-                        dict_needed = subprocess.check_output(
-                            [str(readelf), "-d", str(dict_jni_file)], text=True
-                        )
-                        print(f"=== {expected_dict_jni} NEEDED ===")
-                        for line in dict_needed.splitlines():
-                            if "NEEDED" in line:
-                                print(" ", line.strip())
-                        if "libc++_shared.so" in dict_needed or "libFcitx5" in dict_needed:
-                            raise AssertionError(
-                                f"{expected_dict_jni} must not depend on libc++_shared.so or libFcitx5"
-                            )
-                        if abi in ("arm64-v8a", "x86_64"):
-                            _assert_16kb_page_align(readelf, dict_jni_file, expected_dict_jni)
-                    if nm.exists():
-                        dict_syms = subprocess.check_output(
-                            [str(nm), "-D", "--defined-only", str(dict_jni_file)], text=True
-                        )
-                        for jni_sym in (
-                            "Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeCompileDirectory",
-                            "Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeValidateBin",
-                        ):
-                            if jni_sym not in dict_syms:
-                                raise AssertionError(
-                                    f"{expected_dict_jni} missing exported JNI symbol {jni_sym}"
-                                )
-                        print("Verified exported JNI symbols in libyivacy_dict_jni.so")
-                    if expect_reranker:
-                        ort_file = extract_dir / "libonnxruntime.so"
-                        ort_file.write_bytes(zf.read(f"lib/{abi}/libonnxruntime.so"))
-                        if nm.exists():
-                            ort_syms = subprocess.check_output(
-                                [str(nm), "-D", "--defined-only", str(ort_file)], text=True
-                            )
-                            if "OrtGetApiBase" not in ort_syms:
-                                raise AssertionError("libonnxruntime.so missing OrtGetApiBase")
-                            print("Verified exported symbol in libonnxruntime.so: OrtGetApiBase")
-                finally:
-                    extract_dir_obj.cleanup()
+            _verify_native_libs(zf, ndk_dir, abi, libraries)
 
     print(
         f"APK verification PASSED: {apk_path.name} "

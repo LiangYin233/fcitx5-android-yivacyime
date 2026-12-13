@@ -7,65 +7,57 @@ internal object YivacyDictCompiler {
         System.loadLibrary("yivacy_dict_jni")
     }
 
-    private fun ByteArray?.utf8OrError(fallbackError: String): String =
-        this?.toString(Charsets.UTF_8) ?: """{"ok":false,"error":"$fallbackError"}"""
+    private fun ByteArray?.utf8(): String? = this?.toString(Charsets.UTF_8)
 
-    fun compileDirectory(srcDir: File, outBin: File, outManifest: File): String =
-        nativeCompileDirectory(srcDir.absolutePath, outBin.absolutePath, outManifest.absolutePath)
-            .utf8OrError("词库编译未返回结果")
+    fun compileDirectory(srcDir: String, outBin: String, outManifest: String): String? =
+        nativeCompileDirectory(srcDir, outBin, outManifest)
+            .utf8()
 
     fun validateBin(binFile: File): Long = nativeValidateBin(binFile.absolutePath)
 
-    fun engineVersion(): String = nativeEngineVersion().utf8OrError("读取引擎版本未返回结果")
+    fun engineVersion(): String? = nativeEngineVersion().utf8()
 
-    fun userDictCounts(dbFile: File): String =
-        nativeUserDictCounts(dbFile.absolutePath).utf8OrError("读取用户词典计数未返回结果")
+    fun userDictionaryState(dbFile: File, query: UserDictionaryQuery): String? =
+        nativeUserDictionaryState(
+            dbFile.absolutePath,
+            query.permanentPage.toLong(),
+            query.frequencyPage.toLong(),
+            query.overridePage.toLong(),
+            USER_DICT_PAGE_SIZE,
+            query.sort.wireId,
+            query.search,
+        ).utf8()
 
-    fun userDictPage(
-        dbFile: File,
-        layer: Int,
-        offset: Long,
-        pageSize: Int,
-        sort: Int,
-        search: String,
-    ): String =
-        nativeUserDictPage(dbFile.absolutePath, layer, offset, pageSize, sort, search)
-            .utf8OrError("读取用户词典分页未返回结果")
-
-    fun userDictDeleteEntry(dbFile: File, layer: Int, code: String, text: String): String =
+    fun userDictDeleteEntry(dbFile: File, layer: Int, code: String, text: String): String? =
         nativeUserDictDeleteEntry(dbFile.absolutePath, layer, code, text)
-            .utf8OrError("删除用户词条未返回结果")
+            .utf8()
 
-    fun userDictClear(dbFile: File, scope: Int): String =
-        nativeUserDictClear(dbFile.absolutePath, scope).utf8OrError("清空用户词典未返回结果")
+    fun userDictClear(dbFile: File, scope: Int): String? =
+        nativeUserDictClear(dbFile.absolutePath, scope).utf8()
 
-    fun userDictImportYaml(dbFile: File, dictBinFile: File?, yamlFile: File): String =
+    fun userDictImportYaml(dbFile: File, dictBinFile: File?, yamlFile: File): String? =
         nativeUserDictImportYaml(dbFile.absolutePath, dictBinFile?.absolutePath, yamlFile.absolutePath)
-            .utf8OrError("导入用户词典未返回结果")
+            .utf8()
 
-    fun userDictExportYaml(dbFile: File, outYamlFile: File): String =
+    fun userDictExportYaml(dbFile: File, outYamlFile: File): String? =
         nativeUserDictExportYaml(dbFile.absolutePath, outYamlFile.absolutePath)
-            .utf8OrError("导出用户词典未返回结果")
+            .utf8()
 
-    fun userDictExportJson(dbFile: File, outJsonFile: File): String =
+    fun userDictExportJson(dbFile: File, outJsonFile: File): String? =
         nativeUserDictExportJson(dbFile.absolutePath, outJsonFile.absolutePath)
-            .utf8OrError("导出用户数据备份未返回结果")
+            .utf8()
 
-    fun userDictMergeJson(dbFile: File, jsonFile: File): String =
+    fun userDictMergeJson(dbFile: File, jsonFile: File): String? =
         nativeUserDictMergeJson(dbFile.absolutePath, jsonFile.absolutePath)
-            .utf8OrError("导入用户数据备份未返回结果")
+            .utf8()
 
-    fun userOverridePage(dbFile: File, offset: Long, pageSize: Int): String =
-        nativeUserOverridePage(dbFile.absolutePath, offset, pageSize)
-            .utf8OrError("读取候选屏蔽与置顶未返回结果")
-
-    fun userOverrideClear(dbFile: File, code: String, text: String): String =
+    fun userOverrideClear(dbFile: File, code: String, text: String): String? =
         nativeUserOverrideClear(dbFile.absolutePath, code, text)
-            .utf8OrError("删除候选屏蔽与置顶未返回结果")
+            .utf8()
 
-    fun userOverrideClearAll(dbFile: File): String =
+    fun userOverrideClearAll(dbFile: File): String? =
         nativeUserOverrideClearAll(dbFile.absolutePath)
-            .utf8OrError("清空候选屏蔽与置顶未返回结果")
+            .utf8()
 
     @JvmStatic
     private external fun nativeCompileDirectory(
@@ -81,13 +73,11 @@ internal object YivacyDictCompiler {
     private external fun nativeEngineVersion(): ByteArray?
 
     @JvmStatic
-    private external fun nativeUserDictCounts(dbPath: String): ByteArray?
-
-    @JvmStatic
-    private external fun nativeUserDictPage(
+    private external fun nativeUserDictionaryState(
         dbPath: String,
-        layer: Int,
-        offset: Long,
+        permanentPage: Long,
+        frequencyPage: Long,
+        overridePage: Long,
         pageSize: Int,
         sort: Int,
         search: String,
@@ -119,13 +109,6 @@ internal object YivacyDictCompiler {
 
     @JvmStatic
     private external fun nativeUserDictMergeJson(dbPath: String, jsonPath: String): ByteArray?
-
-    @JvmStatic
-    private external fun nativeUserOverridePage(
-        dbPath: String,
-        offset: Long,
-        pageSize: Int,
-    ): ByteArray?
 
     @JvmStatic
     private external fun nativeUserOverrideClear(

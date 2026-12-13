@@ -98,89 +98,120 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        val library = model.library
+        fun refresh() = model.refresh(showToastOnDone = true)
+
         LibraryScreen(
-            library = model.library,
-            onRefresh = { model.refresh(showToastOnDone = true) },
-            onAuthorize = ::showAuthorizationGuide,
-            onOpenFcitx = ::openFcitx,
-            onImportDictionary = {
-                handleFailure("无法打开词库选择器") { pickDictionaries.launch(arrayOf("*/*")) }
-            },
-            onRebuild = {
-                confirmation = Confirmation(
-                    "重新生成词库", "将合并当前全部 .dict.yaml 文件并重新编译为 dictionary.bin。",
-                    "重新生成", model::rebuild,
+            onRefresh = ::refresh,
+            dictionaries = {
+                SyncCard(library, ::showAuthorizationGuide, ::openFcitx)
+                DictionaryCard(
+                    library = library,
+                    onImport = {
+                        handleFailure("无法打开词库选择器") { pickDictionaries.launch(arrayOf("*/*")) }
+                    },
+                    onRebuild = {
+                        confirmation = Confirmation(
+                            "重新生成词库", "将合并当前全部 .dict.yaml 文件并重新编译为 dictionary.bin。",
+                            "重新生成", model::rebuild,
+                        )
+                    },
+                    onExport = {
+                        handleFailure("无法打开文件保存选择器") { exportDictionary.launch(DICTIONARY_NAME) }
+                    },
+                    onClear = {
+                        confirmation = Confirmation(
+                            "清空词库", "确定删除全部已导入的词库并移除 Fcitx5 中的 dictionary.bin 吗？",
+                            "清空", model::clearDictionaries,
+                        )
+                    },
+                    onRemove = { entry ->
+                        confirmation = Confirmation(
+                            "移除词库", "确定移除「${entry.name}」吗？剩余词库将自动重新编译并同步到 Fcitx5。",
+                            "移除", { model.removeDictionary(entry.fileName) },
+                        )
+                    },
+                )
+                OctagramCard(
+                    model = library?.octagram,
+                    onImport = {
+                        handleFailure("无法打开模型选择器") { pickOctagram.launch(arrayOf("*/*")) }
+                    },
+                    onExport = {
+                        handleFailure("无法打开文件保存选择器") { exportOctagram.launch(OCTAGRAM_NAME) }
+                    },
+                    onRemove = {
+                        confirmation = Confirmation(
+                            "移除 Octagram 模型", "确定删除已导入的 .gram 搭配模型吗？",
+                            "移除", model::removeOctagram,
+                        )
+                    },
                 )
             },
-            onExportDictionary = {
-                handleFailure("无法打开文件保存选择器") { exportDictionary.launch(DICTIONARY_NAME) }
-            },
-            onClearDictionaries = {
-                confirmation = Confirmation(
-                    "清空词库", "确定删除全部已导入的词库并移除 Fcitx5 中的 dictionary.bin 吗？",
-                    "清空", model::clearDictionaries,
+            userDictionary = {
+                val search = model.userDictSearch
+                UserDictionaryActions(
+                    library = library,
+                    onAuthorize = ::showAuthorizationGuide,
+                    onImportUserDictionary = {
+                        handleFailure("无法打开用户词典选择器") { pickUserDictionary.launch(arrayOf("*/*")) }
+                    },
+                    onExportUserDictionary = {
+                        handleFailure("无法打开文件保存选择器") { exportUserDictionary.launch("yivacy-user.dict.yaml") }
+                    },
+                    onExportUserData = {
+                        handleFailure("无法打开文件保存选择器") { exportUserData.launch("yivacy-user-data.json") }
+                    },
+                    onImportUserData = {
+                        handleFailure("无法打开备份文件选择器") { pickUserData.launch(arrayOf("*/*")) }
+                    },
+                    onClearUserDictionary = { clearUserScopeDialog = true },
+                )
+                UserDictionaryFilters(
+                    userDictSort = model.userDictSort,
+                    userDictSearch = search,
+                    onChangeUserDictSort = model::setUserDictionarySort,
+                    onChangeUserDictSearch = model::setUserDictionarySearch,
+                )
+                UserDictionaryPages(
+                    userState = library?.userDictionary,
+                    userDictSearch = search,
+                    onDeleteUserEntry = { layer, entry ->
+                        confirmation = Confirmation(
+                            "删除用户词条",
+                            "确定从${layer.title}中删除「${entry.text}」（${entry.code}）吗？",
+                            "删除",
+                        ) { model.deleteUserEntry(layer, entry.code, entry.text) }
+                    },
+                    onDeleteUserOverride = { entry ->
+                        confirmation = Confirmation(
+                            "取消${entry.kind.label}",
+                            "确定取消「${entry.text}」（${entry.code}）的${entry.kind.label}吗？",
+                            "取消",
+                        ) { model.deleteUserOverride(entry) }
+                    },
+                    onClearUserOverrides = {
+                        confirmation = Confirmation(
+                            "清空候选屏蔽与置顶",
+                            "确定清空全部候选屏蔽与置顶记录吗？此操作无法撤销。",
+                            "清空",
+                            model::clearUserOverrides,
+                        )
+                    },
+                    onChangeUserPage = model::setUserDictionaryPage,
+                    onChangeOverridePage = model::setUserOverridePage,
                 )
             },
-            onRemoveDictionary = { entry ->
-                confirmation = Confirmation(
-                    "移除词库", "确定移除「${entry.name}」吗？剩余词库将自动重新编译并同步到 Fcitx5。",
-                    "移除", { model.removeDictionary(entry.fileName) },
+            statusAndGuide = { goToUserDictionary ->
+                StatusAndGuideTab(
+                    library = library,
+                    onAuthorize = ::showAuthorizationGuide,
+                    onOpenFcitx = ::openFcitx,
+                    onRefresh = ::refresh,
+                    onOpenUrl = ::openUrl,
+                    onGoToUserDict = goToUserDictionary,
                 )
             },
-            onImportOctagram = {
-                handleFailure("无法打开模型选择器") { pickOctagram.launch(arrayOf("*/*")) }
-            },
-            onExportOctagram = {
-                handleFailure("无法打开文件保存选择器") { exportOctagram.launch(OCTAGRAM_NAME) }
-            },
-            onRemoveOctagram = {
-                confirmation = Confirmation(
-                    "移除 Octagram 模型", "确定删除已导入的 .gram 搭配模型吗？",
-                    "移除", model::removeOctagram,
-                )
-            },
-            onImportUserDictionary = {
-                handleFailure("无法打开用户词典选择器") { pickUserDictionary.launch(arrayOf("*/*")) }
-            },
-            onExportUserDictionary = {
-                handleFailure("无法打开文件保存选择器") { exportUserDictionary.launch("yivacy-user.dict.yaml") }
-            },
-            onExportUserData = {
-                handleFailure("无法打开文件保存选择器") { exportUserData.launch("yivacy-user-data.json") }
-            },
-            onImportUserData = {
-                handleFailure("无法打开备份文件选择器") { pickUserData.launch(arrayOf("*/*")) }
-            },
-            onClearUserDictionary = { clearUserScopeDialog = true },
-            onDeleteUserEntry = { layer, entry ->
-                confirmation = Confirmation(
-                    "删除用户词条",
-                    "确定从${layer.title}中删除「${entry.text}」（${entry.code}）吗？",
-                    "删除",
-                ) { model.deleteUserEntry(layer, entry.code, entry.text) }
-            },
-            onDeleteUserOverride = { entry ->
-                confirmation = Confirmation(
-                    "取消${entry.kind.label}",
-                    "确定取消「${entry.text}」（${entry.code}）的${entry.kind.label}吗？",
-                    "取消",
-                ) { model.deleteUserOverride(entry) }
-            },
-            onClearUserOverrides = {
-                confirmation = Confirmation(
-                    "清空候选屏蔽与置顶",
-                    "确定清空全部候选屏蔽与置顶记录吗？此操作无法撤销。",
-                    "清空",
-                    model::clearUserOverrides,
-                )
-            },
-            onChangeUserPage = model::setUserDictionaryPage,
-            onChangeOverridePage = model::setUserOverridePage,
-            userDictSort = model.userDictSort,
-            userDictSearch = model.userDictSearch,
-            onChangeUserDictSort = model::setUserDictionarySort,
-            onChangeUserDictSearch = model::setUserDictionarySearch,
-            onOpenUrl = ::openUrl,
         )
         LibraryDialogs(
             progress = model.progress,

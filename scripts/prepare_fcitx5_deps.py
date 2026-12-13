@@ -7,20 +7,11 @@ import argparse
 import shutil
 import subprocess
 import sys
-import urllib.request
 from pathlib import Path
 
 FCITX5_COMMIT = "1e00551899f9d0fa5418d899f468b6e421401adf"
 FCITX5_REPO = "https://github.com/fcitx/fcitx5.git"
 PREBUILT_REPO = "https://github.com/fcitx5-android/prebuilt.git"
-FCITX5_ANDROID_RAW = (
-    "https://raw.githubusercontent.com/fcitx5-android/fcitx5-android/master/"
-    "lib/fcitx5/src/main/cpp/cmake"
-)
-
-CMAKE_HELPERS = [
-    "Fcitx5AndroidInstallDirs.cmake",
-]
 
 
 def run(cmd: list[str], cwd: Path | None = None) -> None:
@@ -97,18 +88,6 @@ def ensure_prebuilt(deps_dir: Path) -> Path:
     return prebuilt_dir
 
 
-def ensure_cmake_helpers(cmake_dir: Path) -> None:
-    cmake_dir.mkdir(parents=True, exist_ok=True)
-    for name in CMAKE_HELPERS:
-        dest = cmake_dir / name
-        if dest.exists():
-            continue
-        url = f"{FCITX5_ANDROID_RAW}/{name}"
-        print(f"Downloading {url} -> {dest}", flush=True)
-        with urllib.request.urlopen(url, timeout=30) as resp:
-            dest.write_bytes(resp.read())
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -124,7 +103,6 @@ def main() -> int:
 
     ensure_fcitx5(deps_dir)
     ensure_prebuilt(deps_dir)
-    ensure_cmake_helpers(root / "native" / "cmake")
     print("All fcitx5 dependencies prepared successfully.")
     return 0
 
