@@ -62,7 +62,25 @@ jobs:
       - name: Prepare fcitx5 source and prebuilt dependencies
         run: python3 scripts/prepare_fcitx5_deps.py
 
+      - name: Prepare ONNX Runtime for Linux host tests
+        id: host-onnxruntime
+        shell: bash
+        run: |
+          version=1.23.2
+          digest=1fa4dcaef22f6f7d5cd81b28c2800414350c10116f5fdd46a2160082551c5f9b
+          bundle="onnxruntime-linux-x64-${version}"
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 --output "${bundle}.tgz" \
+            "https://github.com/microsoft/onnxruntime/releases/download/v${version}/${bundle}.tgz"
+          printf '%s  %s\n' "$digest" "${bundle}.tgz" | sha256sum --check -
+          tar -xzf "${bundle}.tgz"
+          library="$RUNNER_TEMP/$bundle/lib/libonnxruntime.so"
+          test -f "$library"
+          printf 'library=%s\n' "$library" >> "$GITHUB_OUTPUT"
+
       - name: Run upstream yivacy-ffi and dict compiler Rust unit tests
+        env:
+          ORT_DYLIB_PATH: ${{ steps.host-onnxruntime.outputs.library }}
         run: |
           cargo +1.96.0 test --manifest-path third_party/yivacy-ime/packages/engine/Cargo.toml -p yivacy-ffi
           cargo +1.96.0 test --manifest-path native/dict_compiler/Cargo.toml
@@ -74,6 +92,7 @@ jobs:
 
       - name: Build host FFI staticlib and run C++ core tests
         env:
+          ORT_DYLIB_PATH: ${{ steps.host-onnxruntime.outputs.library }}
           YIVACY_TEST_DICTIONARY: ${{ github.workspace }}/build/ci/dictionary.bin
         run: |
           python3 scripts/build_rust_ffi.py --host-only --features-mode full
