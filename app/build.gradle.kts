@@ -41,8 +41,8 @@ android {
         applicationId = "org.fcitx.fcitx5.android.plugin.yivacy"
         minSdk = if (enableReranker) 24 else 23
         targetSdk = 36
-        versionCode = 25
-        versionName = "0.12.0"
+        versionCode = 26
+        versionName = "0.13.0"
 
         @Suppress("UnstableApiUsage")
         externalNativeBuild {
@@ -159,6 +159,7 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.05.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.compose.foundation:foundation")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     if (enableReranker) {

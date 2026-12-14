@@ -11,10 +11,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -38,7 +40,9 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun LibraryRoute() {
         var confirmation by remember { mutableStateOf<Confirmation?>(null) }
-        var clearUserScopeDialog by remember { mutableStateOf(false) }
+        var clearUserScopeDialog by rememberSaveable { mutableStateOf(false) }
+        var showGuide by rememberSaveable { mutableStateOf(false) }
+        val snackbarHostState = remember { SnackbarHostState() }
 
         val pickDictionaries = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
             if (it.isNotEmpty()) model.importDictionaries(it)
@@ -102,10 +106,13 @@ class MainActivity : ComponentActivity() {
         fun refresh() = model.refresh(showToastOnDone = true)
 
         LibraryScreen(
+            snackbarHostState = snackbarHostState,
             onRefresh = ::refresh,
             dictionaries = {
-                SyncCard(library, ::showAuthorizationGuide, ::openFcitx)
-                DictionaryCard(
+                DictionaryManagementScreen(
+                    onAuthorize = ::showAuthorizationGuide,
+                    onOpenFcitx = ::openFcitx,
+                    onShowGuide = { showGuide = true },
                     library = library,
                     onImport = {
                         handleFailure("无法打开词库选择器") { pickDictionaries.launch(arrayOf("*/*")) }
@@ -131,16 +138,13 @@ class MainActivity : ComponentActivity() {
                             "移除", { model.removeDictionary(entry.fileName) },
                         )
                     },
-                )
-                OctagramCard(
-                    model = library?.octagram,
-                    onImport = {
+                    onImportModel = {
                         handleFailure("无法打开模型选择器") { pickOctagram.launch(arrayOf("*/*")) }
                     },
-                    onExport = {
+                    onExportModel = {
                         handleFailure("无法打开文件保存选择器") { exportOctagram.launch(OCTAGRAM_NAME) }
                     },
-                    onRemove = {
+                    onRemoveModel = {
                         confirmation = Confirmation(
                             "移除 Octagram 模型", "确定删除已导入的 .gram 搭配模型吗？",
                             "移除", model::removeOctagram,
@@ -150,7 +154,7 @@ class MainActivity : ComponentActivity() {
             },
             userDictionary = {
                 val search = model.userDictSearch
-                UserDictionaryActions(
+                UserDictionaryScreen(
                     library = library,
                     onAuthorize = ::showAuthorizationGuide,
                     onImportUserDictionary = {
@@ -166,16 +170,10 @@ class MainActivity : ComponentActivity() {
                         handleFailure("无法打开备份文件选择器") { pickUserData.launch(arrayOf("*/*")) }
                     },
                     onClearUserDictionary = { clearUserScopeDialog = true },
-                )
-                UserDictionaryFilters(
                     userDictSort = model.userDictSort,
                     userDictSearch = search,
                     onChangeUserDictSort = model::setUserDictionarySort,
                     onChangeUserDictSearch = model::setUserDictionarySearch,
-                )
-                UserDictionaryPages(
-                    userState = library?.userDictionary,
-                    userDictSearch = search,
                     onDeleteUserEntry = { layer, entry ->
                         confirmation = Confirmation(
                             "删除用户词条",
@@ -187,7 +185,7 @@ class MainActivity : ComponentActivity() {
                         confirmation = Confirmation(
                             "取消${entry.kind.label}",
                             "确定取消「${entry.text}」（${entry.code}）的${entry.kind.label}吗？",
-                            "取消",
+                            "确认取消",
                         ) { model.deleteUserOverride(entry) }
                     },
                     onClearUserOverrides = {
@@ -202,18 +200,21 @@ class MainActivity : ComponentActivity() {
                     onChangeOverridePage = model::setUserOverridePage,
                 )
             },
-            statusAndGuide = { goToUserDictionary ->
-                StatusAndGuideTab(
+            more = { goToUserDictionary ->
+                MoreScreen(
                     library = library,
                     onAuthorize = ::showAuthorizationGuide,
                     onOpenFcitx = ::openFcitx,
-                    onRefresh = ::refresh,
                     onOpenUrl = ::openUrl,
                     onGoToUserDict = goToUserDictionary,
                 )
             },
         )
+        if (showGuide) {
+            ResourceGuideSheet(onOpenUrl = ::openUrl, onDismiss = { showGuide = false })
+        }
         LibraryDialogs(
+            snackbarHostState = snackbarHostState,
             progress = model.progress,
             confirmation = confirmation,
             onDismissConfirmation = { confirmation = null },
