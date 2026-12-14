@@ -286,7 +286,7 @@ bool loadRerankerResources(const EngineOpenSpec &spec,
         return false;
     }
     const std::filesystem::path dir = pathFromUtf8(spec.reranker_dir);
-    if (loadResourceView(pathToUtf8(dir / "yivacyime_lm_v2.int8.onnx"), false, onnxView, reasonOut) &&
+    if (loadResourceView(pathToUtf8(dir / kRerankerOnnxFile), false, onnxView, reasonOut) &&
         loadResourceView(pathToUtf8(dir / "tokenizer.json"), false, tokenizerView, reasonOut) &&
         loadResourceView(pathToUtf8(dir / "reranker.json"), false, weightsView, reasonOut)) {
         return true;
@@ -521,7 +521,7 @@ bool validateRerankerAssets(const std::string &rerankerDir,
     }
     const std::filesystem::path dir = pathFromUtf8(rerankerDir);
     const std::filesystem::path required[] = {
-        dir / "yivacyime_lm_v2.int8.onnx",
+        dir / kRerankerOnnxFile,
         dir / "tokenizer.json",
         dir / "reranker.json",
         pathFromUtf8(ortDylibPath),

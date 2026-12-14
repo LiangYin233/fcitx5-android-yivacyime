@@ -72,7 +72,7 @@ std::string findRerankerDir() {
         "../../YivacyIME/assets/reranker",
     };
     for (const auto &p : candidates) {
-        if (std::filesystem::exists(p / "yivacyime_lm_v2.int8.onnx")) {
+        if (std::filesystem::exists(p / yivacy::kRerankerOnnxFile)) {
             return p.string();
         }
     }
@@ -481,7 +481,7 @@ int testNeuralRerankerLongSentenceAndLeftContext(const std::string &dictPath) {
     REQUIRE(yivacy_session_new(opened.engine.get(), &rawSess) == YIVACY_OK);
     yivacy::SessionPtr session(rawSess);
 
-    // 1. Long sentence (>= 20 code len, >= 4 chars): triggers ONNX neural reranking.
+    // 1. Long sentence (>= 12 code len, >= 4 chars): triggers ONNX neural reranking.
     REQUIRE(yivacy_session_edit_insert_text(session.get(), "jintiantianqizhenbucuo", nullptr) ==
             YIVACY_OK);
     if (runQueryAndCheckOnnx(session.get()) != 0) {

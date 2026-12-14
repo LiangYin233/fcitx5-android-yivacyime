@@ -1037,8 +1037,9 @@ mod tests {
                 .set_override(
                     "zizaoci".to_owned(),
                     "自造词".to_owned(),
-                    yivacy_user::CandidateOverrideKind::Pinned,
-                    0,
+                    yivacy_user::CandidateOverride::new(
+                        yivacy_user::CandidateOverrideKind::Pinned,
+                    ),
                 )
                 .unwrap();
             store.flush().unwrap();

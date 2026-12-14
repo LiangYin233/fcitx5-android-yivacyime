@@ -173,7 +173,7 @@ std::string resolveSiblingOrtLibraryPath() {
 
 std::string resolveRerankerDir() {
     const auto onnxPath = fcitx::StandardPaths::global().locate(
-        fcitx::StandardPathsType::PkgData, "yivacy/reranker/yivacyime_lm_v2.int8.onnx");
+        fcitx::StandardPathsType::PkgData, std::string("yivacy/reranker/") + kRerankerOnnxFile);
     if (onnxPath.empty()) {
         return {};
     }

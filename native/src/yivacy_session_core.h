@@ -15,6 +15,8 @@
 
 namespace yivacy {
 
+inline constexpr const char *kRerankerOnnxFile = "yivacyime_lm_v3.int8.onnx";
+
 struct SnapshotDeleter {
     void operator()(YivacySnapshot *ptr) const noexcept { yivacy_snapshot_destroy(ptr); }
 };
@@ -80,8 +82,8 @@ struct RuntimeParameters {
     bool reranker_enabled = false;
     bool reranker_context_enabled = true;
     uint8_t reranker_min_chars = 4;
-    uint8_t reranker_min_code_len = 20;
-    uint8_t reranker_max_candidates = 12;
+    uint8_t reranker_min_code_len = 12;
+    uint8_t reranker_max_candidates = 20;
 
     bool learning_enabled = true;
     uint8_t learning_max_auto_learn_chars = 6;
