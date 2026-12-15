@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -27,12 +28,10 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
     var notice by mutableStateOf<Notice?>(null)
         private set
 
-    private var userDictQuery by mutableStateOf(UserDictionaryQuery())
+    var userDictQuery by mutableStateOf(UserDictionaryQuery())
+        private set
     private var pageRead: Job? = null
     private var requestId = 0L
-
-    val userDictSort: UserDictionarySort get() = userDictQuery.sort
-    val userDictSearch: String get() = userDictQuery.search
 
     fun refresh(showToastOnDone: Boolean = false) {
         if (progress != null) return
@@ -56,59 +55,29 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
         }
     }
 
-    fun setUserDictionaryPage(layer: UserDictionaryLayer, nextPage: Int) {
-        if (progress != null) return
-        val clamped = nextPage.coerceAtLeast(0)
-        userDictQuery = when (layer) {
-            UserDictionaryLayer.Permanent -> userDictQuery.copy(permanentPage = clamped)
-            UserDictionaryLayer.Frequency -> userDictQuery.copy(frequencyPage = clamped)
+    fun updateUserDictionary(query: UserDictionaryQuery) {
+        if (progress != null || query == userDictQuery) return
+        val searchChanged = query.permanent.search != userDictQuery.permanent.search ||
+            query.frequency.search != userDictQuery.frequency.search ||
+            query.bigrams.search != userDictQuery.bigrams.search
+        userDictQuery = query
+        beginRequest()
+        pageRead = viewModelScope.launch {
+            try {
+                if (searchChanged) delay(250)
+                val dictionary = withStorage { repository.userDictionary.read(query) }
+                val state = library ?: return@launch
+                applySnapshot(state.copy(userDictionary = dictionary))
+            } catch (error: Throwable) {
+                showFailure("读取用户词典失败", error)
+            }
         }
-        reloadUserDictionary("切换${layer.title}分页失败")
-    }
-
-    fun setUserOverridePage(nextPage: Int) {
-        if (progress != null) return
-        userDictQuery = userDictQuery.copy(overridePage = nextPage.coerceAtLeast(0))
-        reloadUserDictionary("切换候选屏蔽与置顶分页失败")
-    }
-
-    fun setUserDictionarySort(sort: UserDictionarySort) {
-        if (progress != null || sort == userDictSort) return
-        userDictQuery = userDictQuery.copy(
-            sort = sort,
-            permanentPage = 0,
-            frequencyPage = 0,
-        )
-        reloadUserDictionary("筛选用户词典失败")
-    }
-
-    fun setUserDictionarySearch(search: String) {
-        if (progress != null || search == userDictSearch) return
-        userDictQuery = userDictQuery.copy(
-            search = search,
-            permanentPage = 0,
-            frequencyPage = 0,
-        )
-        reloadUserDictionary("筛选用户词典失败")
     }
 
     private fun beginRequest(): UserDictionaryQuery {
         pageRead?.cancel()
         requestId++
         return userDictQuery
-    }
-
-    private fun reloadUserDictionary(failureTitle: String) {
-        val query = beginRequest()
-        pageRead = viewModelScope.launch {
-            try {
-                val dictionary = withStorage { repository.userDictionary.read(query) }
-                val state = library ?: return@launch
-                applySnapshot(state.copy(userDictionary = dictionary))
-            } catch (error: Throwable) {
-                showFailure(failureTitle, error)
-            }
-        }
     }
 
     fun importDictionaries(uris: List<Uri>) = perform("正在导入并处理词库…", "导入词库失败") {
@@ -156,6 +125,10 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
             repository.userDictionary.deleteUserEntry(layer, code, text)
         }
 
+    fun deleteBigram(entry: ContextBigram) = perform("正在删除上下文搭配…", "删除上下文搭配失败") {
+        repository.userDictionary.deleteBigram(entry)
+    }
+
     fun clearUserDictionary(scope: UserDictionaryClearScope) =
         perform("正在清空用户词典…", "清空用户词典失败") {
             repository.userDictionary.clearUserDictionary(scope)
@@ -186,9 +159,10 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
     private fun applySnapshot(state: LibraryState) {
         library = state
         userDictQuery = userDictQuery.copy(
-            permanentPage = state.userDictionary.permanentPage.pageIndex,
-            frequencyPage = state.userDictionary.frequencyPage.pageIndex,
+            permanent = userDictQuery.permanent.copy(page = state.userDictionary.permanentPage.pageIndex),
+            frequency = userDictQuery.frequency.copy(page = state.userDictionary.frequencyPage.pageIndex),
             overridePage = state.userDictionary.overrides.pageIndex,
+            bigrams = userDictQuery.bigrams.copy(page = state.userDictionary.bigrams.pageIndex),
         )
     }
 

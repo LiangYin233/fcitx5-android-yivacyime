@@ -6,6 +6,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <sstream>
 #include <string_view>
@@ -322,6 +323,42 @@ int computeUtcOffsetMinutes(const std::tm &localTm, std::time_t now) {
 }
 
 } // namespace
+
+std::string SurroundingContext::committed(std::string_view text) {
+    std::string prefix = pending_.empty() ? confirmed_ : pending_.back();
+    prefix.append(text);
+    size_t chars = 0;
+    for (size_t i = prefix.size(); i > 0; --i) {
+        if ((prefix[i - 1] & 0xc0) != 0x80 && ++chars == maxChars) {
+            prefix.erase(0, i - 1);
+            break;
+        }
+    }
+    // The client can acknowledge several commits in a single update.
+    pending_.push_back(prefix);
+    if (pending_.size() > maxChars) {
+        pending_.pop_front();
+    }
+    return prefix;
+}
+
+void SurroundingContext::sync(YivacySession *session, std::string prefix, bool selection) {
+    // Reinjecting our own text clears the engine's previous learning word.
+    if (!selection) {
+        auto echo = std::find(pending_.begin(), pending_.end(), prefix);
+        if (echo != pending_.end()) {
+            pending_.erase(pending_.begin(), std::next(echo));
+            confirmed_ = std::move(prefix);
+            return;
+        }
+        if (prefix == confirmed_) {
+            return;
+        }
+    }
+    pending_.clear();
+    confirmed_ = std::move(prefix);
+    yivacy_session_set_left_context(session, confirmed_.c_str());
+}
 
 bool hasReadyPendingUserDb(const std::filesystem::path &userDir) {
     if (userDir.empty()) {

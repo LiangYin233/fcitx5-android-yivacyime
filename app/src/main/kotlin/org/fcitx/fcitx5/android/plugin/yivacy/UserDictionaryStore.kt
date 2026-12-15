@@ -19,9 +19,10 @@ internal enum class UserDictionaryLayer(val wireId: Int, val title: String, val 
 }
 
 internal enum class UserDictionaryClearScope(val wireId: Int, val label: String) {
-    All(2, "全部用户词条、调频与候选屏蔽/置顶"),
+    All(2, "全部用户词条、调频、上下文与候选屏蔽/置顶"),
     Permanent(1, "仅用户词典记忆"),
     Frequency(0, "仅智能调频记忆"),
+    Context(3, "仅上下文搭配"),
 }
 
 internal enum class CandidateOverrideKind(val wireName: String, val label: String) {
@@ -34,25 +35,45 @@ internal enum class CandidateOverrideKind(val wireName: String, val label: Strin
     }
 }
 
-internal enum class UserDictionarySort(val wireId: Int, val label: String) {
-    Frequency(0, "按使用次数"),
-    Insertion(1, "按录入顺序"),
-    Alphabetical(2, "按拼音排序"),
+internal enum class UserDictionarySort(val wireName: String, val label: String) {
+    Frequency("frequency", "按使用次数"),
+    Insertion("insertion", "按录入顺序"),
+    Alphabetical("alphabetical", "按拼音排序"),
+}
+
+internal data class PageQuery(
+    val sort: UserDictionarySort = UserDictionarySort.Frequency,
+    val search: String = "",
+    val page: Int = 0,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("sort", sort.wireName)
+        .put("search", search)
+        .put("page", page)
 }
 
 internal data class UserDictionaryQuery(
-    val sort: UserDictionarySort = UserDictionarySort.Alphabetical,
-    val search: String = "",
-    val permanentPage: Int = 0,
-    val frequencyPage: Int = 0,
+    val permanent: PageQuery = PageQuery(),
+    val frequency: PageQuery = PageQuery(),
+    val bigrams: PageQuery = PageQuery(),
     val overridePage: Int = 0,
-)
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("permanent", permanent.toJson())
+        .put("frequency", frequency.toJson())
+        .put("bigrams", bigrams.toJson())
+        .put("override_page", overridePage)
+        .put("page_size", USER_DICT_PAGE_SIZE)
+}
 
 internal data class UserDictionaryEntry(
     val code: String,
     val text: String,
     val frequency: Long?,
+    val probation: Boolean,
 )
+
+internal data class ContextBigram(val previousWord: String, val nextWord: String, val frequency: Long)
 
 internal data class CandidateOverrideEntry(
     val code: String,
@@ -63,9 +84,11 @@ internal data class CandidateOverrideEntry(
 internal data class UserDictionaryState(
     val permanentCount: Long,
     val frequencyCount: Long,
+    val bigramCount: Long,
     val permanentPage: Page<UserDictionaryEntry>,
     val frequencyPage: Page<UserDictionaryEntry>,
     val overrides: Page<CandidateOverrideEntry>,
+    val bigrams: Page<ContextBigram>,
 )
 
 internal class UserDictionaryStore(private val context: Context) {
@@ -111,13 +134,24 @@ internal class UserDictionaryStore(private val context: Context) {
             "词条已删除"
         }
 
+    fun deleteBigram(entry: ContextBigram): Notice =
+        mutateUserDb("删除上下文搭配失败") { workDb ->
+            requireOkJson(
+                YivacyDictCompiler.userDictDeleteEntry(
+                    workDb, UserDictionaryClearScope.Context.wireId, entry.previousWord, entry.nextWord,
+                ),
+                "删除上下文搭配失败",
+            )
+            "上下文搭配已删除"
+        }
+
     fun clearUserDictionary(scope: UserDictionaryClearScope): Notice =
         mutateUserDb("清空用户词典失败") { workDb ->
             requireOkJson(
                 YivacyDictCompiler.userDictClear(workDb, scope.wireId),
                 "清空用户词典失败",
             )
-            "用户词典已清空"
+            if (scope == UserDictionaryClearScope.Context) "上下文搭配已清空" else "用户词典已清空"
         }
 
     fun deleteUserOverride(code: String, text: String): Notice =
@@ -162,14 +196,15 @@ internal class UserDictionaryStore(private val context: Context) {
                     YivacyDictCompiler.userDictMergeJson(workDb, stagingJson),
                     "合并用户数据备份失败",
                 )
-                val report = result.optJSONObject("report")
-                val perm = report?.optJSONObject("permanent")
-                val freq = report?.optJSONObject("frequency")
-                val overrides = report?.optJSONObject("overrides")
-                val added = (perm?.optLong("added") ?: 0L) + (freq?.optLong("added") ?: 0L)
-                val updated = (perm?.optLong("updated") ?: 0L) + (freq?.optLong("updated") ?: 0L)
-                val overrideAdded = overrides?.optLong("added") ?: 0L
-                "已合并用户数据备份（新增词条 $added 条，更新 $updated 条，候选屏蔽/置顶 $overrideAdded 条）"
+                val report = result.getJSONObject("report")
+                val groups = listOf("permanent", "frequency", "context_bigrams", "overrides").map(report::getJSONObject)
+                val added = groups.sumOf { it.getLong("added") }
+                val updated = groups.sumOf { it.getLong("updated") }
+                val conflicts = report.getLong("reading_conflicts")
+                buildString {
+                    append("已合并用户数据备份，新增 $added 条，更新 $updated 条")
+                    if (conflicts > 0) append("，读音冲突 $conflicts 条")
+                }
             }
         }
     }
@@ -263,8 +298,12 @@ internal class UserDictionaryStore(private val context: Context) {
 internal fun parseUserDictionaryState(json: JSONObject): UserDictionaryState = UserDictionaryState(
     permanentCount = json.getLong("permanent_count"),
     frequencyCount = json.getLong("frequency_count"),
+    bigramCount = json.getLong("bigram_count"),
     permanentPage = readEntryPage(json.getJSONObject("permanent")),
     frequencyPage = readEntryPage(json.getJSONObject("frequency")),
+    bigrams = json.getJSONObject("context_bigrams").toPage { entry ->
+        ContextBigram(entry.getString("previous_word"), entry.getString("next_word"), entry.getLong("frequency"))
+    },
     overrides = json.getJSONObject("overrides").toPage { entry ->
         CandidateOverrideKind.fromWire(entry.getString("kind"))?.let { kind ->
             CandidateOverrideEntry(entry.getString("code"), entry.getString("text"), kind)
@@ -276,6 +315,7 @@ private fun readEntryPage(json: JSONObject): Page<UserDictionaryEntry> = json.to
     UserDictionaryEntry(
         code = entry.getString("code"),
         text = entry.getString("text"),
+        probation = entry.getBoolean("probation"),
         frequency = if (entry.isNull("frequency")) null else entry.getLong("frequency"),
     )
 }

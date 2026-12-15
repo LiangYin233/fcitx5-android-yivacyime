@@ -18,15 +18,7 @@ internal object YivacyDictCompiler {
     fun engineVersion(): String? = nativeEngineVersion().utf8()
 
     fun userDictionaryState(dbFile: File, query: UserDictionaryQuery): String? =
-        nativeUserDictionaryState(
-            dbFile.absolutePath,
-            query.permanentPage.toLong(),
-            query.frequencyPage.toLong(),
-            query.overridePage.toLong(),
-            USER_DICT_PAGE_SIZE,
-            query.sort.wireId,
-            query.search,
-        ).utf8()
+        nativeUserDictionaryState(dbFile.absolutePath, query.toJson().toString()).utf8()
 
     fun userDictDeleteEntry(dbFile: File, layer: Int, code: String, text: String): String? =
         nativeUserDictDeleteEntry(dbFile.absolutePath, layer, code, text)
@@ -65,15 +57,7 @@ internal object YivacyDictCompiler {
     private external fun nativeEngineVersion(): ByteArray?
 
     @JvmStatic
-    private external fun nativeUserDictionaryState(
-        dbPath: String,
-        permanentPage: Long,
-        frequencyPage: Long,
-        overridePage: Long,
-        pageSize: Int,
-        sort: Int,
-        search: String,
-    ): ByteArray?
+    private external fun nativeUserDictionaryState(dbPath: String, query: String): ByteArray?
 
     @JvmStatic
     private external fun nativeUserDictDeleteEntry(

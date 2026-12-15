@@ -71,6 +71,7 @@ internal fun MoreScreen(
                 StatusLine("主词库", dictionarySummary(library))
                 StatusLine("永久词条", userDictionary?.let { "${formatRows(it.permanentCount)} 条" } ?: "—")
                 StatusLine("智能调频", userDictionary?.let { "${formatRows(it.frequencyCount)} 条" } ?: "—")
+                StatusLine("上下文联想", userDictionary?.let { "${formatRows(it.bigramCount)} 条" } ?: "—")
                 StatusLine("候选屏蔽与置顶", userDictionary?.let { "${formatRows(it.overrides.totalCount)} 条" } ?: "—")
                 if (library?.authorized != true) {
                     SettingsAction("授权 Fcitx5 数据目录", Icons.Default.Lock, onAuthorize)
@@ -109,7 +110,7 @@ internal fun MoreScreen(
         MorePanel.Privacy -> GuideSheet("隐私与离线运行", dismiss) {
             GuideParagraph("完全离线", "所有输入解码与词频学习均在本机完成，绝不上传任何键入内容。")
             GuideParagraph("零联网通信", "不包含联网或遥测模块，仅通过本地进程与标准 Android 文件接口运行。")
-            GuideParagraph("学习与数据管理", "仅记录本地词频与自造词。你可以随时在 Fcitx5 设置中关闭学习，或导出、清空用户词典。")
+            GuideParagraph("学习与数据管理", "个性化学习会在本地记录词频、自造词和上下文搭配。可在 Fcitx5 设置中关闭学习，在「用户词典」中查看、备份或清空记录。")
             TextButton(onClick = {
                 dismiss()
                 onGoToUserDict()

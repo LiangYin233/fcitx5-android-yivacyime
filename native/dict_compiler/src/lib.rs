@@ -69,29 +69,13 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), Value> {
     Ok(())
 }
 
-fn parse_layer(layer: u32) -> Result<UserDictionaryLayer, Value> {
-    match layer {
-        0 => Ok(UserDictionaryLayer::Frequency),
-        1 => Ok(UserDictionaryLayer::Permanent),
-        _ => Err(error_json("无效的用户词典分层")),
-    }
-}
-
 fn parse_clear_scope(scope: u32) -> Result<UserDictionaryClearScope, Value> {
     match scope {
         0 => Ok(UserDictionaryClearScope::Frequency),
         1 => Ok(UserDictionaryClearScope::Permanent),
         2 => Ok(UserDictionaryClearScope::All),
+        3 => Ok(UserDictionaryClearScope::ContextBigram),
         _ => Err(error_json("无效的清空范围")),
-    }
-}
-
-fn parse_sort(sort: u32) -> Result<UserDictionarySort, Value> {
-    match sort {
-        0 => Ok(UserDictionarySort::Frequency),
-        1 => Ok(UserDictionarySort::Insertion),
-        2 => Ok(UserDictionarySort::Alphabetical),
-        _ => Err(error_json("无效的用户词典排序方式")),
     }
 }
 
@@ -367,13 +351,24 @@ fn read_clamped_page(
     ))
 }
 
-fn user_dictionary_state_impl(
-    db_path: &Path,
-    pages: [u64; 3],
-    page_size: u8,
+#[derive(serde::Deserialize, Default)]
+struct PageQuery {
+    page: u64,
     sort: UserDictionarySort,
-    search: &str,
-) -> Result<Value, Value> {
+    search: String,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct DictionaryQuery {
+    permanent: PageQuery,
+    frequency: PageQuery,
+    bigrams: PageQuery,
+    override_page: u64,
+    page_size: u8,
+}
+
+fn user_dictionary_state_impl(db_path: &Path, query: DictionaryQuery) -> Result<Value, Value> {
+    let page_size = query.page_size;
     if page_size == 0 {
         return Err(error_json("分页大小必须大于零"));
     }
@@ -383,47 +378,64 @@ fn user_dictionary_state_impl(
             "ok": true,
             "permanent_count": 0,
             "frequency_count": 0,
+            "bigram_count": 0,
             "permanent": empty,
             "frequency": empty,
             "overrides": empty,
+            "context_bigrams": empty,
         }));
     }
 
     let store = open_user_store(db_path)?;
-    let search = search.trim();
-    let read_layer = |layer, requested| {
-        read_clamped_page(requested, page_size, |offset| {
+    let read_layer = |layer, filter: PageQuery| -> Result<_, Value> {
+        let search = filter.search.trim();
+        let (mut count, page) = read_clamped_page(filter.page, page_size, |offset| {
             let page = store
-                .dictionary_page(layer, offset, page_size, sort, search.to_owned())
+                .dictionary_page(layer, offset, page_size, filter.sort, search.to_owned())
                 .map_err(|err| error_json(format!("读取用户词典分页失败（{:?}）", err.code())))?;
             Ok((page.total_count, json!(page.entries)))
-        })
+        })?;
+        if !search.is_empty() {
+            count = store
+                .dictionary_page(layer, 0, 0, filter.sort, String::new())
+                .map_err(|err| error_json(format!("读取词条计数失败（{:?}）", err.code())))?
+                .total_count;
+        }
+        Ok((count, page))
     };
-    let (permanent_count, permanent) = read_layer(UserDictionaryLayer::Permanent, pages[0])?;
-    let (frequency_count, frequency) = read_layer(UserDictionaryLayer::Frequency, pages[1])?;
-    let (_, overrides) = read_clamped_page(pages[2], page_size, |offset| {
+    let (permanent_count, permanent) = read_layer(UserDictionaryLayer::Permanent, query.permanent)?;
+    let (frequency_count, frequency) = read_layer(UserDictionaryLayer::Frequency, query.frequency)?;
+    let (_, overrides) = read_clamped_page(query.override_page, page_size, |offset| {
         let page = store
             .override_page(offset, page_size)
             .map_err(|err| error_json(format!("读取候选覆盖分页失败（{:?}）", err.code())))?;
         Ok((page.total_count, json!(page.entries)))
     })?;
 
-    let count = |layer, filtered_count, label| {
-        if search.is_empty() {
-            return Ok(filtered_count);
-        }
-        store
-            .dictionary_page(layer, 0, 0, sort, String::new())
-            .map(|page| page.total_count)
-            .map_err(|err| error_json(format!("读取{label}计数失败（{:?}）", err.code())))
-    };
+    let search = query.bigrams.search.trim();
+    let sort = query.bigrams.sort;
+    let (mut bigram_count, bigrams) = read_clamped_page(query.bigrams.page, page_size, |offset| {
+        let page = store
+            .bigram_page(offset, page_size, sort, search.to_owned())
+            .map_err(|err| error_json(format!("读取上下文记录失败（{:?}）", err.code())))?;
+        Ok((page.total_count, json!(page.entries)))
+    })?;
+
+    if !search.is_empty() {
+        bigram_count = store
+            .bigram_page(0, 0, sort, String::new())
+            .map_err(|err| error_json(format!("读取上下文计数失败（{:?}）", err.code())))?
+            .total_count;
+    }
     Ok(json!({
         "ok": true,
-        "permanent_count": count(UserDictionaryLayer::Permanent, permanent_count, "用户词典")?,
-        "frequency_count": count(UserDictionaryLayer::Frequency, frequency_count, "调频词典")?,
+        "permanent_count": permanent_count,
+        "frequency_count": frequency_count,
+        "bigram_count": bigram_count,
         "permanent": permanent,
         "frequency": frequency,
         "overrides": overrides,
+        "context_bigrams": bigrams,
     }))
 }
 
@@ -452,6 +464,14 @@ fn user_dict_delete_impl(
         store
             .delete_dictionary_entry(layer, code, text)
             .map_err(|err| error_json(format!("删除词条失败（{:?}）", err.code())))
+    })
+}
+
+fn delete_bigram(db_path: &Path, previous: String, next: String) -> Result<Value, Value> {
+    update_existing_store(db_path, |store| {
+        store
+            .delete_bigram(previous, next)
+            .map_err(|err| error_json(format!("删除上下文搭配失败（{:?}）", err.code())))
     })
 }
 
@@ -508,29 +528,19 @@ fn user_dict_merge_json_impl(db_path: &Path, json_path: &Path) -> Result<Value, 
 }
 
 /// # Safety
-/// `db_path` and `search` must be readable NUL-terminated UTF-8 strings.
+/// `db_path` and `query` must be readable NUL-terminated UTF-8 strings.
 #[no_mangle]
 pub unsafe extern "C" fn yivacy_user_dictionary_state(
     db_path: *const c_char,
-    permanent_page: u64,
-    frequency_page: u64,
-    override_page: u64,
-    page_size: u8,
-    sort: u32,
-    search: *const c_char,
+    query: *const c_char,
 ) -> *mut c_char {
     run_json_op("读取用户词典发生异常", || {
         // SAFETY: Caller supplies NUL-terminated UTF-8 strings.
         let path = unsafe { read_required_path(db_path) }.map_err(error_json)?;
-        let search = unsafe { read_required_str(search) }.map_err(error_json)?;
-        let sort = parse_sort(sort)?;
-        user_dictionary_state_impl(
-            &path,
-            [permanent_page, frequency_page, override_page],
-            page_size,
-            sort,
-            &search,
-        )
+        let query = unsafe { read_required_str(query) }.map_err(error_json)?;
+        let query = serde_json::from_str(&query)
+            .map_err(|err| error_json(format!("用户词典查询无效：{err}")))?;
+        user_dictionary_state_impl(&path, query)
     })
 }
 
@@ -552,8 +562,16 @@ pub unsafe extern "C" fn yivacy_user_dict_delete_entry(
                 read_required_str(text).map_err(error_json)?,
             )
         };
-        let layer = parse_layer(layer)?;
-        user_dict_delete_impl(&path, layer, code, text)
+        match parse_clear_scope(layer)? {
+            UserDictionaryClearScope::Frequency => {
+                user_dict_delete_impl(&path, UserDictionaryLayer::Frequency, code, text)
+            }
+            UserDictionaryClearScope::Permanent => {
+                user_dict_delete_impl(&path, UserDictionaryLayer::Permanent, code, text)
+            }
+            UserDictionaryClearScope::ContextBigram => delete_bigram(&path, code, text),
+            UserDictionaryClearScope::All => Err(error_json("请选择要删除的记录类别")),
+        }
     })
 }
 
@@ -798,8 +816,15 @@ mod tests {
             ok
         );
         assert_eq!(user_override_clear_all_impl(&db).unwrap(), ok);
-        let page = user_dictionary_state_impl(&db, [7; 3], 8, UserDictionarySort::Alphabetical, "")
-            .unwrap();
+        let page = user_dictionary_state_impl(
+            &db,
+            DictionaryQuery {
+                page_size: 8,
+                override_page: 7,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(
             page["permanent"],
             json!({"total_count": 0, "page_index": 0, "entries": []})
@@ -815,11 +840,14 @@ mod tests {
         let backup = json!({
             "entries": [
                 {"layer": "permanent", "code": "zizaoci", "text": "自造词",
-                 "reading": ["zi", "zao", "ci"], "frequency": 12, "effective_frequency": 12},
+                 "reading": ["zi", "zao", "ci"], "frequency": 1, "effective_frequency": 1},
                 {"layer": "frequency", "code": "nihao", "text": "你好", "source": "dictionary",
                  "reading": ["ni", "hao"], "frequency": 5, "effective_frequency": 5}
             ],
-            "context_bigrams": []
+            "context_bigrams": [
+                {"previous_word":"今天", "next_word":"天气", "frequency":5, "effective_frequency":5},
+                {"previous_word":"天气", "next_word":"很好", "frequency":2, "effective_frequency":2}
+            ]
         });
         let input = root.join("input.json");
         fs::create_dir_all(&root).unwrap();
@@ -827,20 +855,57 @@ mod tests {
         user_dict_merge_json_impl(&db_path, &input).unwrap();
 
         let state = |path: &Path| {
-            user_dictionary_state_impl(path, [0; 3], 8, UserDictionarySort::Alphabetical, "")
+            user_dictionary_state_impl(
+                path,
+                DictionaryQuery {
+                    page_size: 8,
+                    ..Default::default()
+                },
+            )
         };
         let counts = state(&db_path).unwrap();
         assert_eq!(counts["permanent_count"], 1);
         assert_eq!(counts["frequency_count"], 1);
 
+        let query = serde_json::from_value(json!({
+            "permanent": {"page": 0, "sort": "alphabetical", "search": "zao"},
+            "frequency": {"page": 0, "sort": "insertion", "search": "ni"},
+            "bigrams": {"page": 99, "sort": "frequency", "search": "天气"},
+            "override_page": 0, "page_size": 1
+        }))
+        .unwrap();
+        let contexts = user_dictionary_state_impl(&db_path, query).unwrap();
+        assert_eq!(contexts["permanent"]["total_count"], 1);
+        assert_eq!(contexts["frequency"]["total_count"], 1);
+        let records = &contexts["context_bigrams"];
+        assert_eq!(records["total_count"], 2);
+        assert_eq!(records["page_index"], 1);
+        assert_eq!(records["entries"][0]["previous_word"], "天气");
+        assert_eq!(records["entries"][0]["next_word"], "很好");
+        assert_eq!(records["entries"][0]["frequency"], 2);
+
         let page = |sort: UserDictionarySort, search: &str| {
-            user_dictionary_state_impl(&db_path, [0; 3], 8, sort, search).unwrap()["permanent"]
+            user_dictionary_state_impl(
+                &db_path,
+                DictionaryQuery {
+                    permanent: PageQuery {
+                        page: 0,
+                        sort,
+                        search: search.to_owned(),
+                    },
+                    page_size: 8,
+                    ..Default::default()
+                },
+            )
+            .unwrap()["permanent"]
                 .clone()
         };
         let perm_page = page(UserDictionarySort::Alphabetical, "");
         assert_eq!(perm_page["total_count"], 1);
         assert_eq!(perm_page["entries"][0]["text"], "自造词");
         assert_eq!(perm_page["entries"][0]["code"], "zizaoci");
+        assert_eq!(perm_page["entries"][0]["probation"], true);
+        assert_eq!(counts["frequency"]["entries"][0]["probation"], false);
 
         let filtered = page(UserDictionarySort::Frequency, "zao");
         assert_eq!(filtered["total_count"], 1);
@@ -848,10 +913,25 @@ mod tests {
 
         let clamped = user_dictionary_state_impl(
             &db_path,
-            [u64::MAX, 99, 99],
-            1,
-            UserDictionarySort::Alphabetical,
-            "zao",
+            DictionaryQuery {
+                permanent: PageQuery {
+                    page: u64::MAX,
+                    search: "zao".into(),
+                    ..Default::default()
+                },
+                frequency: PageQuery {
+                    page: 99,
+                    search: "zao".into(),
+                    ..Default::default()
+                },
+                bigrams: PageQuery {
+                    page: 99,
+                    search: "zao".into(),
+                    ..Default::default()
+                },
+                override_page: 99,
+                page_size: 1,
+            },
         )
         .unwrap();
         assert_eq!(clamped["permanent_count"], 1);
@@ -861,6 +941,8 @@ mod tests {
         assert_eq!(clamped["frequency"]["total_count"], 0);
         assert_eq!(clamped["frequency"]["page_index"], 0);
         assert_eq!(clamped["overrides"]["page_index"], 0);
+        assert_eq!(clamped["context_bigrams"]["total_count"], 0);
+        assert_eq!(clamped["bigram_count"], 2);
 
         let unmatched = page(UserDictionarySort::Insertion, "meiyou");
         assert_eq!(unmatched["total_count"], 0);
@@ -894,6 +976,20 @@ mod tests {
         assert_eq!(merge_res["ok"], true);
         assert_eq!(state(&db_path).unwrap()["permanent_count"], 1);
         assert_eq!(state(&db_path).unwrap()["frequency_count"], 1);
+
+        assert_eq!(merge_res["report"]["context_bigrams"]["added"], 2);
+        delete_bigram(&db_path, "今天".into(), "天气".into()).unwrap();
+        let remaining = state(&db_path).unwrap();
+        assert_eq!(remaining["bigram_count"], 1);
+        assert_eq!(
+            remaining["context_bigrams"]["entries"][0]["next_word"],
+            "很好"
+        );
+        user_dict_clear_impl(&db_path, parse_clear_scope(3).unwrap()).unwrap();
+        let cleared = state(&db_path).unwrap();
+        assert_eq!(cleared["bigram_count"], 0);
+        assert_eq!(cleared["frequency_count"], 1);
+        assert_eq!(cleared["permanent_count"], 1);
 
         // Candidate overrides are listed and cleared through the same store.
         {

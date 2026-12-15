@@ -643,7 +643,46 @@ int testLearningStorePersistenceAndMaintenance(const std::string &dictPath) {
         auto snap = refreshSync(session.get());
         REQUIRE(snap != nullptr);
         REQUIRE(yivacy_session_commit(session.get(), nullptr) == YIVACY_OK);
+        yivacy::SurroundingContext context;
+        REQUIRE(context.committed("你好") == "你好");
+        context.sync(session.get(), "你好");
+        context.sync(session.get(), "你好");
+        REQUIRE(yivacy_session_edit_insert_text(session.get(), "shijie", nullptr) == YIVACY_OK);
+        REQUIRE(refreshSync(session.get()) != nullptr);
+        REQUIRE(yivacy_session_commit(session.get(), nullptr) == YIVACY_OK);
         REQUIRE(yivacy_learning_store_flush(store.get()) == YIVACY_OK);
+        YivacyPrediction *rawPrediction = nullptr;
+        REQUIRE(yivacy_engine_predict_next(opened.engine.get(), "你好", 5, &rawPrediction) == YIVACY_OK);
+        yivacy::PredictionPtr prediction(rawPrediction);
+        const auto *view = yivacy_prediction_view(prediction.get());
+        REQUIRE(view && view->count == 1);
+        REQUIRE(std::string(view->predictions[0].text) == "世界");
+        REQUIRE(context.committed("世界") == "你好世界");
+        context.sync(session.get(), "你好世界");
+        context.sync(session.get(), "外部编辑");
+        REQUIRE(yivacy_session_edit_insert_text(session.get(), "jintian", nullptr) == YIVACY_OK);
+        REQUIRE(refreshSync(session.get()) != nullptr);
+        REQUIRE(yivacy_session_commit(session.get(), nullptr) == YIVACY_OK);
+        REQUIRE(yivacy_learning_store_flush(store.get()) == YIVACY_OK);
+        REQUIRE(yivacy_engine_predict_next(opened.engine.get(), "世界", 5, &rawPrediction) == YIVACY_OK);
+        prediction.reset(rawPrediction);
+        REQUIRE(yivacy_prediction_view(prediction.get())->count == 0);
+
+        // Two rapid commits can be acknowledged separately or together.
+        context.sync(session.get(), "");
+        REQUIRE(context.committed("今天") == "今天");
+        REQUIRE(context.committed("天气") == "今天天气");
+        context.sync(session.get(), "今天");
+        REQUIRE(context.committed("很好") == "今天天气很好");
+        context.sync(session.get(), "今天天气很好");
+        REQUIRE(context.committed("。") == "今天天气很好。");
+        context.sync(session.get(), "今天", true);
+        REQUIRE(context.committed("下雨") == "今天下雨");
+
+        // The prefix window counts Unicode characters, including non-BMP text.
+        const std::string tail(yivacy::SurroundingContext::maxChars - 1, 'x');
+        context.sync(session.get(), "晴" + tail);
+        REQUIRE(context.committed("🌧") == tail + "🌧");
     }
 
     // Reopen persisted user.db and verify export / list / delete / clear / merge round-trip.

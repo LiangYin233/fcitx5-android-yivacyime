@@ -13,14 +13,7 @@ extern int32_t yivacy_validate_dictionary_bin(
     uint64_t *out_rows);
 
 extern char *yivacy_dict_engine_version(void);
-extern char *yivacy_user_dictionary_state(
-    const char *db_path,
-    uint64_t permanent_page,
-    uint64_t frequency_page,
-    uint64_t override_page,
-    uint8_t page_size,
-    uint32_t sort,
-    const char *search);
+extern char *yivacy_user_dictionary_state(const char *db_path, const char *query);
 extern char *yivacy_user_dict_delete_entry(
     const char *db_path,
     uint32_t layer,
@@ -195,32 +188,9 @@ Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeUserDiction
     JNIEnv *env,
     jclass clazz,
     jstring dbPath,
-    jlong permanentPage,
-    jlong frequencyPage,
-    jlong overridePage,
-    jint pageSize,
-    jint sort,
-    jstring search) {
+    jstring query) {
     (void)clazz;
-    if (!dbPath || !search || permanentPage < 0 || frequencyPage < 0 || overridePage < 0 ||
-        pageSize < 1 || pageSize > 255 || sort < 0 || sort > 2) {
-        return NULL;
-    }
-    char *cDb = copy_utf8(env, dbPath);
-    char *cSearch = cDb ? copy_utf8(env, search) : NULL;
-    char *outJson = cSearch
-        ? yivacy_user_dictionary_state(
-              cDb,
-              (uint64_t)permanentPage,
-              (uint64_t)frequencyPage,
-              (uint64_t)overridePage,
-              (uint8_t)pageSize,
-              (uint32_t)sort,
-              cSearch)
-        : NULL;
-    free(cSearch);
-    free(cDb);
-    return own_json_to_jbyte_array(env, outJson);
+    return call_two_str_json(env, dbPath, query, yivacy_user_dictionary_state);
 }
 
 JNIEXPORT jbyteArray JNICALL

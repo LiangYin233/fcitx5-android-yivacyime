@@ -462,6 +462,7 @@ void YivacyState::commitInterrupted() {
 }
 
 void YivacyState::resetSession() {
+    surrounding_ = {};
     ++querySeq_;
     if (!session_) {
         clearUi();
@@ -479,6 +480,7 @@ void YivacyState::resetSession() {
 }
 
 void YivacyState::destroySession() {
+    surrounding_ = {};
     ++querySeq_;
     composing_ = false;
     session_.reset();
@@ -506,19 +508,25 @@ void YivacyState::renderSnapshot(const YivacySnapshotView *view, bool updateCand
         return;
     }
 
+    std::string predictionContext;
     if (view->committed.has_commit && view->committed.text &&
         view->committed.text[0] != '\0') {
+        const auto flags = ic_->capabilityFlags();
+        if (!flags.testAny(fcitx::CapabilityFlag::PasswordOrSensitive) &&
+            flags.test(fcitx::CapabilityFlag::SurroundingText)) {
+            predictionContext = surrounding_.committed(view->committed.text);
+        } else {
+            predictionContext = view->committed.text;
+        }
         ic_->commitString(view->committed.text);
     }
 
     auto &panel = ic_->inputPanel();
     if (view->status == YIVACY_SNAPSHOT_STATUS_IDLE || !view->preedit ||
         view->preedit[0] == '\0') {
-        const std::string committed =
-            (view->committed.has_commit && view->committed.text) ? view->committed.text : "";
         clearUi();
-        if (addon_ && !committed.empty()) {
-            addon_->requestPredictions(ic_, committed);
+        if (addon_ && !predictionContext.empty()) {
+            addon_->requestPredictions(ic_, std::move(predictionContext));
         }
         return;
     }
@@ -1100,24 +1108,38 @@ void YivacyAddon::syncSurroundingText(fcitx::InputContext *ic) {
     if (!state || state->isComposing()) {
         return;
     }
-    YivacySession *session = state->ensureSession();
+    state->syncSurroundingText();
+}
+
+void YivacyState::syncSurroundingText() {
+    YivacySession *session = ensureSession();
     if (!session) {
         return;
     }
-    const auto flags = ic->capabilityFlags();
+    const auto flags = ic_->capabilityFlags();
     if (flags.testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
+        surrounding_ = {};
         yivacy_session_set_left_context(session, "");
         return;
     }
     if (!flags.test(fcitx::CapabilityFlag::SurroundingText)) {
         return;
     }
-    if (!ic->surroundingText().isValid()) {
+    const auto &text = ic_->surroundingText();
+    if (!text.isValid()) {
+        surrounding_ = {};
         yivacy_session_set_left_context(session, "");
         return;
     }
-    const std::string prefix = extractSurroundingPrefix(ic->surroundingText(), 64);
-    yivacy_session_set_left_context(session, prefix.c_str());
+    surrounding_.sync(session, extractSurroundingPrefix(text, SurroundingContext::maxChars),
+                      text.cursor() != text.anchor());
+}
+
+void YivacyState::commitExternal(const std::string &text) {
+    // Direct commits bypass session learning and must break the previous pair.
+    surrounding_ = {};
+    yivacy_session_set_left_context(session_.get(), "");
+    ic_->commitString(text);
 }
 
 void YivacyAddon::runCandidateAction(fcitx::InputContext *ic, uint32_t id, auto operation,
@@ -1152,23 +1174,7 @@ void YivacyAddon::adjustCandidateCount(fcitx::InputContext *ic,
                        "yivacy_session_candidate_adjust_count failed: delta=");
 }
 
-void YivacyAddon::requestPredictions(fcitx::InputContext *ic,
-                                     const std::string &committedSuffix) {
-    if (!ic) {
-        return;
-    }
-    auto *state = ic->propertyFor(&factory_);
-    if (!state) {
-        return;
-    }
-    std::string context;
-    const auto flags = ic->capabilityFlags();
-    if (!flags.testAny(fcitx::CapabilityFlag::PasswordOrSensitive) &&
-        flags.test(fcitx::CapabilityFlag::SurroundingText) &&
-        ic->surroundingText().isValid()) {
-        context = extractSurroundingPrefix(ic->surroundingText(), 64);
-    }
-    context += committedSuffix;
+void YivacyAddon::requestPredictions(fcitx::InputContext *ic, std::string context) {
     if (!predictForContext(ic, std::move(context))) {
         clearPredictionUi(ic);
     }
@@ -1195,7 +1201,7 @@ void YivacyAddon::selectPrediction(fcitx::InputContext *ic, const fcitx::Candida
         const std::string text = word.text().toString();
         auto context = predictions->context() + text;
         ic->inputPanel().setCandidateList(nullptr);
-        ic->commitString(text);
+        state->commitExternal(text);
         if (!predictForContext(ic, std::move(context))) {
             ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
         }
@@ -1381,7 +1387,7 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
         }
         if (key.check(FcitxKey_Return) || key.check(FcitxKey_KP_Enter)) {
             if (curView->preedit && curView->preedit[0] != '\0') {
-                ic->commitString(curView->preedit);
+                state->commitExternal(curView->preedit);
             }
             cancelComposition(state);
             keyEvent.filterAndAccept();
@@ -1404,7 +1410,7 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
             if (composing) {
                 commitComposition(state);
             }
-            ic->commitString(
+            state->commitExternal(
                 quotePunctuation(quote, state->takeQuoteClosing(quote == QuoteKind::Single)));
             keyEvent.filterAndAccept();
             return;
@@ -1414,7 +1420,7 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
             if (composing) {
                 commitComposition(state);
             }
-            ic->commitString(punct);
+            state->commitExternal(punct);
             keyEvent.filterAndAccept();
             return;
         }

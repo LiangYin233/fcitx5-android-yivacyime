@@ -147,7 +147,6 @@ class MainActivity : ComponentActivity() {
                 )
             },
             userDictionary = {
-                val search = model.userDictSearch
                 UserDictionaryScreen(
                     library = library,
                     onAuthorize = ::showAuthorizationGuide,
@@ -158,10 +157,15 @@ class MainActivity : ComponentActivity() {
                         handleFailure("无法打开备份文件选择器") { pickUserData.launch(arrayOf("*/*")) }
                     },
                     onClearUserDictionary = { clearUserScopeDialog = true },
-                    userDictSort = model.userDictSort,
-                    userDictSearch = search,
-                    onChangeUserDictSort = model::setUserDictionarySort,
-                    onChangeUserDictSearch = model::setUserDictionarySearch,
+                    query = model.userDictQuery,
+                    onChangeQuery = model::updateUserDictionary,
+                    onDeleteBigram = { entry ->
+                        confirmation = Confirmation(
+                            "删除上下文搭配",
+                            "确定删除「${entry.previousWord} → ${entry.nextWord}」吗？",
+                            "删除",
+                        ) { model.deleteBigram(entry) }
+                    },
                     onDeleteUserEntry = { layer, entry ->
                         confirmation = Confirmation(
                             "删除用户词条",
@@ -184,8 +188,6 @@ class MainActivity : ComponentActivity() {
                             model::clearUserOverrides,
                         )
                     },
-                    onChangeUserPage = model::setUserDictionaryPage,
-                    onChangeOverridePage = model::setUserOverridePage,
                 )
             },
             more = { goToUserDictionary ->

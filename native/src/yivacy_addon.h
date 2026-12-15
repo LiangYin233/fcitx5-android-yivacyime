@@ -78,6 +78,8 @@ public:
     void resetSession();
     void commitInterrupted();
     void destroySession();
+    void syncSurroundingText();
+    void commitExternal(const std::string &text);
 
     QueryTicket issueTicket() noexcept {
         return {sessionToken_, engineGeneration_, ++querySeq_};
@@ -107,6 +109,7 @@ private:
     YivacyAddon *addon_;
     fcitx::InputContext *ic_;
     SessionPtr session_;
+    SurroundingContext surrounding_;
     uint64_t engineGeneration_ = 0;
     uint64_t sessionToken_ = 0;
     uint64_t querySeq_ = 0;
@@ -151,7 +154,7 @@ public:
     void selectCandidateById(fcitx::InputContext *ic, uint32_t candidateId);
     void applyCandidateAction(fcitx::InputContext *ic, uint32_t candidateId, uint32_t action);
     void adjustCandidateCount(fcitx::InputContext *ic, uint32_t candidateId, int64_t delta);
-    void requestPredictions(fcitx::InputContext *ic, const std::string &committedSuffix);
+    void requestPredictions(fcitx::InputContext *ic, std::string context);
     void selectPrediction(fcitx::InputContext *ic, const fcitx::CandidateWord &word);
     void scheduleCandidateQuery(YivacyState *state);
 

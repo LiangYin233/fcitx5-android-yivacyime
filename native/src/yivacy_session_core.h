@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -16,6 +17,17 @@
 namespace yivacy {
 
 inline constexpr const char *kRerankerOnnxFile = "yivacyime_lm_v3.int8.onnx";
+
+class SurroundingContext {
+public:
+    static constexpr size_t maxChars = 64;
+    std::string committed(std::string_view text);
+    void sync(YivacySession *session, std::string prefix, bool selection = false);
+
+private:
+    std::string confirmed_;
+    std::deque<std::string> pending_;
+};
 
 struct SnapshotDeleter {
     void operator()(YivacySnapshot *ptr) const noexcept { yivacy_snapshot_destroy(ptr); }
