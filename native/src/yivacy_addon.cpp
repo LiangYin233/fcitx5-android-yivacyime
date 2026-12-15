@@ -804,7 +804,7 @@ void YivacyAddon::initStatusActions() {
         uiManager, "yivacy-symbol", "符号联想", "完整词条匹配时显示符号候选",
         [this]() { toggleSymbol(); });
     predictionAction_ = registerToggleAction(
-        uiManager, "yivacy-prediction", "联想", "上屏完成后预测下一个字",
+        uiManager, "yivacy-prediction", "联想", "上屏后联想下一个字或词",
         [this]() { togglePrediction(); });
 
     // fcitx5-android resolves keyboard key labels by looking for a status action

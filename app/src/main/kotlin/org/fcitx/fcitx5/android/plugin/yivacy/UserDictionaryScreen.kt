@@ -10,7 +10,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -39,8 +38,6 @@ private enum class DictionaryCategory(val label: String, val layer: UserDictiona
 internal fun UserDictionaryScreen(
     library: LibraryState?,
     onAuthorize: () -> Unit,
-    onImportUserDictionary: () -> Unit,
-    onExportUserDictionary: () -> Unit,
     onExportUserData: () -> Unit,
     onImportUserData: () -> Unit,
     onClearUserDictionary: () -> Unit,
@@ -154,11 +151,6 @@ internal fun UserDictionaryScreen(
                     if (layer != null) {
                         SortMenu(userDictSort, onChangeUserDictSort)
                     }
-                    if (layer == UserDictionaryLayer.Permanent && data.permanentCount > 0) {
-                        IconButton(onClick = onImportUserDictionary) {
-                            Icon(Icons.Default.Add, "导入用户词典")
-                        }
-                    }
                     IconButton(onClick = {
                         focus.clearFocus()
                         showManagement = true
@@ -185,9 +177,6 @@ internal fun UserDictionaryScreen(
                             }
                             else -> {
                                 Text(layer.emptyText)
-                                if (layer == UserDictionaryLayer.Permanent) {
-                                    Button(onClick = onImportUserDictionary) { Text("导入用户词典") }
-                                }
                             }
                         }
                     }
@@ -226,13 +215,6 @@ internal fun UserDictionaryScreen(
             LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
                 item {
                     Text("数据管理", Modifier.padding(12.dp), style = MaterialTheme.typography.titleLarge)
-                    ManagementAction("导入用户词典", "导入 Rime .dict.yaml，主词库已有的词条计入智能调频") {
-                        runAction(onImportUserDictionary)
-                    }
-                    ManagementAction("导出用户词典", "导出为 Rime 词典文件") {
-                        runAction(onExportUserDictionary)
-                    }
-                    HorizontalDivider()
                     ManagementAction("备份用户数据", "包含词条、调频、屏蔽与置顶记录") {
                         runAction(onExportUserData)
                     }

@@ -50,9 +50,6 @@ class MainActivity : ComponentActivity() {
         val pickOctagram = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
             if (it != null) model.importOctagram(it)
         }
-        val pickUserDictionary = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
-            if (it != null) model.importUserDictionary(it)
-        }
         val pickUserData = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
             if (it != null) model.importUserData(it)
         }
@@ -65,9 +62,6 @@ class MainActivity : ComponentActivity() {
         val exportOctagram = rememberLauncherForActivityResult(
             ActivityResultContracts.CreateDocument("application/octet-stream"),
         ) { it?.let { uri -> model.export(uri, OCTAGRAM_NAME) } }
-        val exportUserDictionary = rememberLauncherForActivityResult(
-            ActivityResultContracts.CreateDocument("application/x-yaml"),
-        ) { it?.let(model::exportUserDictionary) }
         val exportUserData = rememberLauncherForActivityResult(
             ActivityResultContracts.CreateDocument("application/json"),
         ) { it?.let(model::exportUserData) }
@@ -157,12 +151,6 @@ class MainActivity : ComponentActivity() {
                 UserDictionaryScreen(
                     library = library,
                     onAuthorize = ::showAuthorizationGuide,
-                    onImportUserDictionary = {
-                        handleFailure("无法打开用户词典选择器") { pickUserDictionary.launch(arrayOf("*/*")) }
-                    },
-                    onExportUserDictionary = {
-                        handleFailure("无法打开文件保存选择器") { exportUserDictionary.launch("yivacy-user.dict.yaml") }
-                    },
                     onExportUserData = {
                         handleFailure("无法打开文件保存选择器") { exportUserData.launch("yivacy-user-data.json") }
                     },

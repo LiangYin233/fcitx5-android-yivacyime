@@ -521,8 +521,8 @@ int testAtomicPendingUserDbReplacement() {
                              const char *reading) {
         const std::string json = std::string(R"({"entries":[{"layer":"permanent","code":")") +
             code + R"(","text":")" + text + R"(","reading":)" + reading +
-            R"(,"frequency":3,"effective_frequency":3.0,"source":null}],)"
-            R"("context_unigrams":[],"context_bigrams":[]})";
+            R"(,"frequency":3,"effective_frequency":3}],)"
+            R"("context_bigrams":[]})";
         return yivacy_learning_store_merge_json(
             store.get(), reinterpret_cast<const uint8_t *>(json.data()), json.size());
     };
@@ -671,8 +671,8 @@ int testLearningStorePersistenceAndMaintenance(const std::string &dictPath) {
         // Merge one permanent user entry so the permanent-only delete path is exercised.
         const std::string permanentEntry =
             R"({"entries":[{"layer":"permanent","code":"nihao","text":"你好",)"
-            R"("reading":["ni","hao"],"frequency":3,"effective_frequency":3.0,"source":null}],)"
-            R"("context_unigrams":[],"context_bigrams":[]})";
+            R"("reading":["ni","hao"],"frequency":3,"effective_frequency":3}],)"
+            R"("context_bigrams":[]})";
         REQUIRE(yivacy_learning_store_merge_json(
                     store.get(), reinterpret_cast<const uint8_t *>(permanentEntry.data()),
                     permanentEntry.size()) == YIVACY_OK);
@@ -882,8 +882,8 @@ int testCandidateActionsAndPredictions(const std::string &dictPath) {
         // Seed one permanent entry so the delete action removes a real row.
         const std::string permanentEntry =
             R"({"entries":[{"layer":"permanent","code":"nihao","text":"你好",)"
-            R"("reading":["ni","hao"],"frequency":3,"effective_frequency":3.0,"source":null}],)"
-            R"("context_unigrams":[],"context_bigrams":[]})";
+            R"("reading":["ni","hao"],"frequency":3,"effective_frequency":3}],)"
+            R"("context_bigrams":[]})";
         REQUIRE(yivacy_learning_store_merge_json(
                     store.get(), reinterpret_cast<const uint8_t *>(permanentEntry.data()),
                     permanentEntry.size()) == YIVACY_OK);

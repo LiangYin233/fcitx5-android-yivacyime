@@ -143,14 +143,6 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
         repository.export(uri, fileName)
     }
 
-    fun importUserDictionary(uri: Uri) = perform("正在导入用户词典…", "导入用户词典失败") {
-        repository.userDictionary.importUserDictionary(uri)
-    }
-
-    fun exportUserDictionary(uri: Uri) = perform("正在导出用户词典…", "导出用户词典失败") {
-        repository.userDictionary.exportUserDictionary(uri)
-    }
-
     fun exportUserData(uri: Uri) = perform("正在导出用户数据备份…", "导出用户数据失败") {
         repository.userDictionary.exportUserData(uri)
     }

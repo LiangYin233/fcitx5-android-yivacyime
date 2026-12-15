@@ -32,11 +32,6 @@ extern char *yivacy_user_override_clear(
     const char *code,
     const char *text);
 extern char *yivacy_user_override_clear_all(const char *db_path);
-extern char *yivacy_user_dict_import_yaml(
-    const char *db_path,
-    const char *dict_bin_path,
-    const char *yaml_path);
-extern char *yivacy_user_dict_export_yaml(const char *db_path, const char *out_yaml_path);
 extern char *yivacy_user_dict_export_json(const char *db_path, const char *out_json_path);
 extern char *yivacy_user_dict_merge_json(const char *db_path, const char *json_path);
 
@@ -266,37 +261,6 @@ Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeUserDictCle
     char *outJson = cDb ? yivacy_user_dict_clear(cDb, (uint32_t)scope) : NULL;
     free(cDb);
     return own_json_to_jbyte_array(env, outJson);
-}
-
-JNIEXPORT jbyteArray JNICALL
-Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeUserDictImportYaml(
-    JNIEnv *env,
-    jclass clazz,
-    jstring dbPath,
-    jstring dictBinPath,
-    jstring yamlPath) {
-    (void)clazz;
-    if (!dbPath || !yamlPath) {
-        return NULL;
-    }
-    char *cDb = copy_utf8(env, dbPath);
-    char *cDict = (cDb && dictBinPath) ? copy_utf8(env, dictBinPath) : NULL;
-    char *cYaml = (cDb && (!dictBinPath || cDict)) ? copy_utf8(env, yamlPath) : NULL;
-    char *outJson = cYaml ? yivacy_user_dict_import_yaml(cDb, cDict, cYaml) : NULL;
-    free(cDb);
-    free(cDict);
-    free(cYaml);
-    return own_json_to_jbyte_array(env, outJson);
-}
-
-JNIEXPORT jbyteArray JNICALL
-Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeUserDictExportYaml(
-    JNIEnv *env,
-    jclass clazz,
-    jstring dbPath,
-    jstring outYamlPath) {
-    (void)clazz;
-    return call_two_str_json(env, dbPath, outYamlPath, yivacy_user_dict_export_yaml);
 }
 
 JNIEXPORT jbyteArray JNICALL

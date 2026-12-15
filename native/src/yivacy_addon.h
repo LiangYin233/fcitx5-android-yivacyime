@@ -157,7 +157,7 @@ public:
 
 private:
     bool canPredict() const noexcept {
-        return engine_ && rerankerActive_ && *config_.predictionEnabled;
+        return engine_ && (rerankerActive_ || learningStore_) && *config_.predictionEnabled;
     }
     void runCandidateAction(fcitx::InputContext *ic, uint32_t id, auto operation,
                             auto value, const char *description);

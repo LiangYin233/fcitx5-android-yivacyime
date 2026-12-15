@@ -68,7 +68,7 @@ internal data class UserDictionaryState(
     val overrides: Page<CandidateOverrideEntry>,
 )
 
-internal class UserDictionaryStore(private val context: Context, private val dictBin: File) {
+internal class UserDictionaryStore(private val context: Context) {
     private val userCacheDir = File(context.filesDir, "user_cache")
     private val userCacheDb = File(userCacheDir, USER_DB_NAME)
     private val userLocalDir = File(context.filesDir, "user")
@@ -101,31 +101,6 @@ internal class UserDictionaryStore(private val context: Context, private val dic
         parseUserDictionaryState(
             requireOkJson(YivacyDictCompiler.userDictionaryState(userCacheDb, query), "读取用户词典失败"),
         )
-
-    fun importUserDictionary(uri: Uri): Notice {
-        val name = sanitizeFileName(queryDisplayName(resolver, uri))
-        if (!name.endsWith(".dict.yaml", true)) {
-            return Notice.Error("不支持的词典文件", "请选择 .dict.yaml 格式的 Rime 词典文件。")
-        }
-        return withUserStagingFile(".import-", ".dict.yaml") { stagingYaml ->
-            copyUriToFile(resolver, uri, stagingYaml)
-            mutateUserDb("用户词典导入失败") { workDb ->
-                val result = requireOkJson(
-                    YivacyDictCompiler.userDictImportYaml(
-                        workDb,
-                        dictBin.takeIf(File::isFile),
-                        stagingYaml,
-                    ),
-                    "导入用户词典失败",
-                )
-                val added = result.optLong("added")
-                val freqUpdates = result.optLong("frequency_updates")
-                val duplicates = result.optLong("duplicates")
-                val unsupported = result.optLong("unsupported")
-                "新增 $added 条，计入调频 $freqUpdates 条，跳过重复 $duplicates 条、不支持 $unsupported 条"
-            }
-        }
-    }
 
     fun deleteUserEntry(layer: UserDictionaryLayer, code: String, text: String): Notice =
         mutateUserDb("删除词条失败") { workDb ->
@@ -162,21 +137,6 @@ internal class UserDictionaryStore(private val context: Context, private val dic
             )
             "候选屏蔽与置顶已清空"
         }
-
-    fun exportUserDictionary(target: Uri): Notice {
-        refresh()
-        return withUserStagingFile(".export-", ".dict.yaml") { stagingYaml ->
-            val result = requireOkJson(
-                YivacyDictCompiler.userDictExportYaml(userCacheDb, stagingYaml),
-                "导出用户词典失败",
-            )
-            writeFileToUri(resolver, stagingYaml, target)
-            val skipped = result.optLong("skipped")
-            Notice.Toast(
-                if (skipped > 0) "用户词典已导出，跳过不支持的词条 $skipped 条" else "用户词典已导出",
-            )
-        }
-    }
 
     fun exportUserData(target: Uri): Notice {
         refresh()

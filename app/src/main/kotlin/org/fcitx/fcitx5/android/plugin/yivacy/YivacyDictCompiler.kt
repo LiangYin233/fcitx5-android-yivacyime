@@ -35,14 +35,6 @@ internal object YivacyDictCompiler {
     fun userDictClear(dbFile: File, scope: Int): String? =
         nativeUserDictClear(dbFile.absolutePath, scope).utf8()
 
-    fun userDictImportYaml(dbFile: File, dictBinFile: File?, yamlFile: File): String? =
-        nativeUserDictImportYaml(dbFile.absolutePath, dictBinFile?.absolutePath, yamlFile.absolutePath)
-            .utf8()
-
-    fun userDictExportYaml(dbFile: File, outYamlFile: File): String? =
-        nativeUserDictExportYaml(dbFile.absolutePath, outYamlFile.absolutePath)
-            .utf8()
-
     fun userDictExportJson(dbFile: File, outJsonFile: File): String? =
         nativeUserDictExportJson(dbFile.absolutePath, outJsonFile.absolutePath)
             .utf8()
@@ -93,16 +85,6 @@ internal object YivacyDictCompiler {
 
     @JvmStatic
     private external fun nativeUserDictClear(dbPath: String, scope: Int): ByteArray?
-
-    @JvmStatic
-    private external fun nativeUserDictImportYaml(
-        dbPath: String,
-        dictBinPath: String?,
-        yamlPath: String,
-    ): ByteArray?
-
-    @JvmStatic
-    private external fun nativeUserDictExportYaml(dbPath: String, outYamlPath: String): ByteArray?
 
     @JvmStatic
     private external fun nativeUserDictExportJson(dbPath: String, outJsonPath: String): ByteArray?

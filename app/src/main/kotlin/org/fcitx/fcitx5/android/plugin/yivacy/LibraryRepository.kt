@@ -44,7 +44,7 @@ internal class LibraryRepository(private val context: Context) {
     private val dictBin = File(buildDir, DICTIONARY_NAME)
     private val manifestFile = File(buildDir, "manifest.json")
     private val octagramFile = File(context.filesDir, OCTAGRAM_NAME)
-    val userDictionary = UserDictionaryStore(context, dictBin)
+    val userDictionary = UserDictionaryStore(context)
     private val resolver = context.contentResolver
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private var cachedEngineVersion: String? = null

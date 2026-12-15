@@ -179,9 +179,9 @@ FCITX_CONFIGURATION(
         fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
         fcitx::ToolTipAnnotation("完整词条匹配时显示符号候选")};
     BoolTooltipOption predictionEnabled{
-        this, "PredictionEnabled", "上屏后预测下一个字", true,
+        this, "PredictionEnabled", "上屏后联想下一个字或词", true,
         fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
-        fcitx::ToolTipAnnotation("上屏完成后，在候选栏显示神经模型预测的下一个字（需启用神经重排）")};
+        fcitx::ToolTipAnnotation("上屏后，在候选栏显示神经模型预测的单字和根据学习记录联想的词语")};
     BoolTooltipOption chinesePunctuation{
         this, "ChinesePunctuation", "中文标点", true,
         fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
