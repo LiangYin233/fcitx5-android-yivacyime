@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -41,6 +43,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
@@ -53,12 +56,15 @@ internal fun DictionaryManagementScreen(
     onRebuild: () -> Unit,
     onExport: () -> Unit,
     onClear: () -> Unit,
-    onRemove: (DictionaryEntry) -> Unit,
+    onRemove: (List<DictionaryEntry>) -> Unit,
     onImportModel: () -> Unit,
     onExportModel: () -> Unit,
     onRemoveModel: () -> Unit,
     onShowGuide: () -> Unit,
 ) {
+    val files = library?.dictionaries.orEmpty()
+    var selectedFiles by remember(files) { mutableStateOf<Set<String>?>(null) }
+    val selection = selectedFiles
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 24.dp),
@@ -68,17 +74,35 @@ internal fun DictionaryManagementScreen(
         }
         if (library == null) return@LazyColumn
 
-        val files = library.dictionaries
-        if (files.isEmpty() && !library.hasCompiledBin) {
+        // A generated zero-row cache is kept for pending sync, not shown as a precompiled import.
+        val hasStandaloneBin = library.hasCompiledBin && (library.directBin != null || library.totalRows != 0L)
+        if (files.isEmpty() && !hasStandaloneBin) {
             item(key = "empty") { EmptyLibrary(onImport, onShowGuide) }
         } else {
             item(key = "header") {
-                SectionHeading("主词库") {
+                if (selection != null) {
+                    SectionHeading("已选 ${selection.size} 项") {
+                        TextButton(onClick = { selectedFiles = null }) { Text("取消多选") }
+                        TextButton(
+                            enabled = selection.isNotEmpty(),
+                            onClick = { onRemove(files.filter { it.fileName in selection }) },
+                        ) { Text("移除所选") }
+                    }
+                } else SectionHeading("主词库") {
                     IconButton(onClick = onImport) {
                         Icon(Icons.Default.Add, contentDescription = "导入词库")
                     }
-                    FileActions("主词库操作", "清空词库", onClear) { dismiss ->
+                    FileActions("主词库操作", "清空词库", {
+                        if (files.isEmpty()) onClear() else onRemove(files)
+                    }) { dismiss ->
                         if (files.isNotEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text("多选移除") },
+                                onClick = {
+                                    dismiss()
+                                    selectedFiles = emptySet()
+                                },
+                            )
                             DropdownMenuItem(
                                 text = { Text("重新生成") },
                                 onClick = {
@@ -108,7 +132,19 @@ internal fun DictionaryManagementScreen(
                 ) {
                     Column {
                         if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                        DictionaryFile(file) { onRemove(file) }
+                        val checked = selection?.contains(file.fileName) == true
+                        DictionaryFile(
+                            file,
+                            onRemove = { onRemove(listOf(file)) },
+                            checked = checked,
+                            onToggle = selection?.let {
+                                {
+                                    selectedFiles = selectedFiles?.let { current ->
+                                        if (file.fileName in current) current - file.fileName else current + file.fileName
+                                    }
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -215,8 +251,18 @@ private fun SectionHeading(title: String, actions: @Composable () -> Unit) {
 }
 
 @Composable
-private fun DictionaryFile(entry: DictionaryEntry, onRemove: (() -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp)) {
+private fun DictionaryFile(
+    entry: DictionaryEntry,
+    onRemove: (() -> Unit)? = null,
+    checked: Boolean = false,
+    onToggle: (() -> Unit)? = null,
+) {
+    val row = Modifier.fillMaxWidth()
+    Row(
+        (if (onToggle == null) row else row.toggleable(checked, role = Role.Checkbox) { onToggle() })
+            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(entry.name, style = MaterialTheme.typography.bodyLarge)
             if (onRemove != null && entry.fileName != entry.name) {
@@ -237,7 +283,11 @@ private fun DictionaryFile(entry: DictionaryEntry, onRemove: (() -> Unit)? = nul
                 }
             }
         }
-        if (onRemove != null) FileActions("${entry.fileName} 的操作", "移除词库文件", onRemove)
+        if (onToggle != null) {
+            Checkbox(checked, onCheckedChange = null, modifier = Modifier.padding(horizontal = 12.dp))
+        } else if (onRemove != null) {
+            FileActions("${entry.fileName} 的操作", "移除词库文件", onRemove)
+        }
     }
 }
 

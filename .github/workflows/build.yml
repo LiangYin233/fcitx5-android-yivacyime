@@ -93,6 +93,7 @@ jobs:
       - name: Build host FFI staticlib and run C++ core tests
         env:
           ORT_DYLIB_PATH: ${{ steps.host-onnxruntime.outputs.library }}
+          YIVACY_TEST_ORT_DYLIB: ${{ steps.host-onnxruntime.outputs.library }}
           YIVACY_TEST_DICTIONARY: ${{ github.workspace }}/build/ci/dictionary.bin
         run: |
           python3 scripts/build_rust_ffi.py --host-only --features-mode full

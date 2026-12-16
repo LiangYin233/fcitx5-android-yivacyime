@@ -246,15 +246,6 @@ std::filesystem::path resolveUserYivacyDir() {
     return userPkgDir.empty() ? std::filesystem::path{} : (userPkgDir / "yivacy");
 }
 
-const char *kOpenCCActionNames[kOpenCCProfileCount] = {
-    "yivacy-opencc-unchanged",
-    "yivacy-opencc-s2t",
-    "yivacy-opencc-s2tw",
-    "yivacy-opencc-s2twp",
-    "yivacy-opencc-s2hk",
-    "yivacy-opencc-s2hkp",
-};
-
 std::string extractSurroundingPrefix(const fcitx::SurroundingText &st, size_t maxChars) {
     const auto &fullText = st.text();
     const unsigned int prefixChars = std::min(st.cursor(), st.anchor());
@@ -792,7 +783,7 @@ void YivacyAddon::initStatusActions() {
         const auto profile = static_cast<OpenCCProfileOption>(i);
         const auto &meta = openccProfileMeta(profile);
         auto action = registerToggleAction(
-            uiManager, kOpenCCActionNames[i], meta.label, meta.label,
+            uiManager, meta.actionName, meta.label, meta.label,
             [this, profile]() { setOpenCCProfile(profile); });
         if (action->id() != 0) {
             openccMenu_->addAction(action.get());

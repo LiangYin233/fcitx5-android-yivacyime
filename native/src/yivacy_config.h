@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <iterator>
 #include <fcitx-config/configuration.h>
 #include <fcitx-config/option.h>
 
@@ -9,30 +10,28 @@
 namespace yivacy {
 
 enum class OpenCCProfileOption {
-    Unchanged = 0,
-    S2T = 1,
-    S2TW = 2,
-    S2TWP = 3,
-    S2HK = 4,
-    S2HKP = 5,
+    Unchanged = YIVACY_OPENCC_UNCHANGED,
+    S2T = YIVACY_OPENCC_S2T,
+    S2TW = YIVACY_OPENCC_S2TW,
+    S2TWP = YIVACY_OPENCC_S2TWP,
+    S2HK = YIVACY_OPENCC_S2HK,
 };
 
 struct OpenCCProfileMeta {
     const char *configName;
     const char *label;
     const char *shortLabel;
+    const char *actionName;
 };
 
-inline constexpr size_t kOpenCCProfileCount = 6;
-
-inline constexpr OpenCCProfileMeta kOpenCCProfiles[kOpenCCProfileCount] = {
-    {"Unchanged", "保持原文", "简体"},
-    {"S2T", "简体 → 繁体", "繁体"},
-    {"S2TW", "简体 → 台湾正体", "台湾正体"},
-    {"S2TWP", "简体 → 台湾正体（含惯用词）", "台湾惯用"},
-    {"S2HK", "简体 → 香港繁体", "香港繁体"},
-    {"S2HKP", "简体 → 香港繁体（含惯用词）", "香港惯用"},
+inline constexpr OpenCCProfileMeta kOpenCCProfiles[] = {
+    {"Unchanged", "保持原文", "简体", "yivacy-opencc-unchanged"},
+    {"S2T", "简体 → 繁体", "繁体", "yivacy-opencc-s2t"},
+    {"S2TW", "简体 → 台湾正体", "台湾正体", "yivacy-opencc-s2tw"},
+    {"S2TWP", "简体 → 台湾正体（含惯用词）", "台湾惯用", "yivacy-opencc-s2twp"},
+    {"S2HK", "简体 → 香港繁体", "香港繁体", "yivacy-opencc-s2hk"},
 };
+inline constexpr size_t kOpenCCProfileCount = std::size(kOpenCCProfiles);
 
 inline const OpenCCProfileMeta &openccProfileMeta(OpenCCProfileOption profile) noexcept {
     const auto idx = static_cast<size_t>(profile);
@@ -196,15 +195,15 @@ FCITX_CONFIGURATION(
     BoolTooltipOption rerankerContextEnabled{
         this, "RerankerContextEnabled", "神经重排会话内连续上屏上下文", true,
         fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
-        fcitx::ToolTipAnnotation("结合同会话最近已上屏文字做端侧条件重排")};
+        fcitx::ToolTipAnnotation("使用同会话已上屏文字或编辑器提供的光标前文做端侧重排")};
     BoolTooltipOption octagramEnabled{
         this, "OctagramEnabled", "启用 Octagram 搭配模型", true,
         fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
         fcitx::ToolTipAnnotation("加载已同步的 octagram.gram 搭配模型，提升长句召回")};
     BoolTooltipOption octagramContextEnabled{
-        this, "OctagramContextEnabled", "Octagram 会话内连续上屏上下文", false,
+        this, "OctagramContextEnabled", "Octagram 会话内连续上屏上下文", true,
         fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
-        fcitx::ToolTipAnnotation("保留同会话已上屏文字作搭配前文")};
+        fcitx::ToolTipAnnotation("使用同会话已上屏文字或编辑器提供的光标前文辅助搭配")};
 
     FuzzyTooltipOption fuzzy{
         this, "Fuzzy", "模糊音", YivacyFuzzyConfig{},

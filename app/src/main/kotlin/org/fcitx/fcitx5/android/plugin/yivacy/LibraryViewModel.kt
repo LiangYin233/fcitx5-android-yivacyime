@@ -96,12 +96,12 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
         repository.compile("词库已重新生成")
     }
 
-    fun removeDictionary(fileName: String) = perform("正在移除词库并重新生成…", "移除词库失败") {
-        repository.removeDictionary(fileName)
+    fun removeDictionaries(fileNames: List<String>) = perform("正在移除词库并重新生成…", "移除词库失败") {
+        repository.removeDictionaries(fileNames)
     }
 
-    fun clearDictionaries() = perform("正在清空词库…", "清空词库失败") {
-        repository.clearDictionaries()
+    fun clearCompiledDictionary() = perform("正在清空预编译词库…", "清空预编译词库失败") {
+        repository.clearCompiledDictionary()
     }
 
     fun removeOctagram() = perform("正在移除模型…", "移除模型失败") {

@@ -766,9 +766,10 @@ int testLearningStorePersistenceAndMaintenance(const std::string &dictPath) {
 int testConfigParameterCombinations(const std::string &dictPath) {
     const uint32_t profiles[] = {
         YIVACY_OPENCC_UNCHANGED, YIVACY_OPENCC_S2T,  YIVACY_OPENCC_S2TW,
-        YIVACY_OPENCC_S2TWP,     YIVACY_OPENCC_S2HK, YIVACY_OPENCC_S2HKP,
+        YIVACY_OPENCC_S2TWP,     YIVACY_OPENCC_S2HK,
     };
-    for (uint8_t edits = 0; edits <= 2; ++edits) {
+    for (size_t i = 0; i < std::size(profiles); ++i) {
+        const auto edits = static_cast<uint8_t>(i % 3);
         yivacy::EngineOpenSpec spec;
         spec.dictionary_path = dictPath;
         spec.params.max_correction_edits = edits;
@@ -784,7 +785,7 @@ int testConfigParameterCombinations(const std::string &dictPath) {
         spec.params.fuzzy.f_h = true;
         spec.params.emoji_enabled = (edits != 1);
         spec.params.symbol_enabled = (edits != 2);
-        spec.params.opencc_profile = profiles[edits];
+        spec.params.opencc_profile = profiles[i];
         spec.params.reranker_enabled = false;
         spec.params.reranker_context_enabled = false;
         spec.params.learning_enabled = (edits != 0);

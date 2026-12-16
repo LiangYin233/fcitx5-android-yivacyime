@@ -122,14 +122,22 @@ class MainActivity : ComponentActivity() {
                     },
                     onClear = {
                         confirmation = Confirmation(
-                            "清空词库", "确定删除全部已导入的词库并移除 Fcitx5 中的 dictionary.bin 吗？",
-                            "清空", model::clearDictionaries,
+                            "清空预编译词库", "确定删除已导入的预编译词库和 Fcitx5 中的 dictionary.bin 吗？",
+                            "清空", model::clearCompiledDictionary,
                         )
                     },
-                    onRemove = { entry ->
+                    onRemove = { entries ->
+                        val names = entries.map(DictionaryEntry::fileName)
+                        val message = buildString {
+                            appendLine("确定从插件中移除以下 ${names.size} 个词库文件吗？")
+                            if (names.size == library?.dictionaries?.size) appendLine("移除后主词库将为空。")
+                            appendLine("将重新生成词库缓存并同步到 Fcitx5，不影响用户词典和动态调频。")
+                            appendLine()
+                            append(names.joinToString("\n"))
+                        }
                         confirmation = Confirmation(
-                            "移除词库", "确定移除「${entry.name}」吗？剩余词库将自动重新编译并同步到 Fcitx5。",
-                            "移除", { model.removeDictionary(entry.fileName) },
+                            "移除词库文件", message, "移除",
+                            { model.removeDictionaries(names) },
                         )
                     },
                     onImportModel = {

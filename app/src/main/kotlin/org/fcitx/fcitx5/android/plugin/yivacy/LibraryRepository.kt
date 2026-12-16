@@ -52,7 +52,7 @@ internal class LibraryRepository(private val context: Context) {
     fun readState(pullRemoteUserDb: Boolean, query: UserDictionaryQuery): LibraryState {
         val manifest = readManifest()
         val entries = manifest?.optJSONArray("files").objects().associateBy { it.optString("file") }
-        val dictionaries = listDictionaries().map { file ->
+        val dictionaries = listDictionarySources(dictsDir).map { file ->
             val entry = entries[file.name]
             DictionaryEntry(
                 file.name,
@@ -112,13 +112,19 @@ internal class LibraryRepository(private val context: Context) {
             return importDirectBin(uris.single(), names.single())
         }
 
-        val sources = ImportedDictionarySources(dictsDir, ::replaceFile)
+        return withSourceEdit { sources ->
+            uris.zip(names).forEach { (uri, name) ->
+                sources.stageImport(name) { temporary -> copyUriToFile(resolver, uri, temporary) }
+            }
+            compile("词库已导入并编译完成", sources::commit)
+        }
+    }
+
+    private suspend fun withSourceEdit(action: suspend (DictionarySourceEdit) -> Notice): Notice {
+        val sources = DictionarySourceEdit(dictsDir, ::replaceFile)
         var failure: Throwable? = null
         try {
-            uris.zip(names).forEach { (uri, name) ->
-                sources.stage(name) { temporary -> copyUriToFile(resolver, uri, temporary) }
-            }
-            return compile("词库已导入并编译完成", sources::commit)
+            return action(sources)
         } catch (error: Throwable) {
             failure = error
             throw error
@@ -126,7 +132,8 @@ internal class LibraryRepository(private val context: Context) {
             try {
                 sources.finish()
             } catch (cleanupError: Exception) {
-                failure?.addSuppressed(cleanupError) ?: throw cleanupError
+                failure?.let(cleanupError::addSuppressed)
+                throw cleanupError
             }
         }
     }
@@ -138,7 +145,7 @@ internal class LibraryRepository(private val context: Context) {
                 return@withImportedFile Notice.Error("词库校验失败", "「$name」不是有效的字在 dictionary.bin 词库文件。")
             }
             replaceFile(temporary, dictBin)
-            listDictionaries().forEach { it.delete() }
+            listDictionarySources(dictsDir).forEach { it.delete() }
             manifestFile.delete()
             prefs.edit().putString("direct_bin_name", name).putLong("direct_bin_rows", rows).apply()
             sync(dictBin, "已导入词库（${formatRows(rows)} 条）")
@@ -179,34 +186,34 @@ internal class LibraryRepository(private val context: Context) {
             replaceFile(stagedBin, dictBin)
             // The local bin now contains these sources; SAF failure must not roll them back.
             onLocalPublish()
-            replaceFile(stagedManifest, manifestFile)
             clearDirectBinMeta()
+            try {
+                replaceFile(stagedManifest, manifestFile)
+            } catch (error: Exception) {
+                Log.e("YivacyPlugin", "词库清单发布失败", error)
+                return@withContext Notice.Error(
+                    "词库清单发布失败",
+                    "$successMessage，但本地清单未能更新，尚未同步到 Fcitx5。\n\n${error.message}",
+                )
+            }
             sync(dictBin, "$successMessage（共 ${formatRows(result.optLong("total_rows"))} 条）")
         } finally {
             staging.deleteRecursively()
         }
     }
 
-    suspend fun removeDictionary(fileName: String): Notice {
-        val remaining = listDictionaries().any { it.name != fileName }
-        if (!remaining) deleteRemote(DICTIONARY_NAME)
-        deleteLocal(File(dictsDir, fileName))
-        if (remaining) return compile("词库已移除并重新生成")
-        deleteCompiledDictionary()
-        return Notice.Toast("已移除词库并清空缓存")
+    suspend fun removeDictionaries(fileNames: List<String>): Notice = withSourceEdit { sources ->
+        sources.stageRemoval(fileNames)
+        // An empty image also replaces the Fcitx5 cache if authorization is granted later.
+        compile("词库已移除并重新生成", sources::commit)
     }
 
-    fun clearDictionaries(): Notice {
+    fun clearCompiledDictionary(): Notice {
         deleteRemote(DICTIONARY_NAME)
-        listDictionaries().forEach(::deleteLocal)
-        deleteCompiledDictionary()
-        return Notice.Toast("词库已清空")
-    }
-
-    private fun deleteCompiledDictionary() {
         deleteLocal(dictBin)
         deleteLocal(manifestFile)
         clearDirectBinMeta()
+        return Notice.Toast("预编译词库已清空")
     }
 
     fun removeOctagram(): Notice {
@@ -241,9 +248,9 @@ internal class LibraryRepository(private val context: Context) {
     }
 
     private fun sync(localFile: File, message: String): Notice {
-        val treeUri = FcitxSyncHelper.getAuthorizedTreeUri(context)
-            ?: return Notice.NeedsAuthorization(message)
         return try {
+            val treeUri = FcitxSyncHelper.getAuthorizedTreeUri(context)
+                ?: return Notice.NeedsAuthorization(message)
             FcitxSyncHelper.dataFiles(context, treeUri).sync(localFile)
             Notice.Toast("$message，已同步到 Fcitx5（切回输入框即可生效）")
         } catch (error: Exception) {
@@ -265,10 +272,6 @@ internal class LibraryRepository(private val context: Context) {
             throw IOException("无法删除本地文件：${file.name}")
         }
     }
-
-    private fun listDictionaries(): List<File> =
-        dictsDir.listFiles { _, name -> name.endsWith(".dict.yaml", ignoreCase = true) }
-            ?.sortedBy(File::getName).orEmpty()
 
     private fun clearDirectBinMeta() {
         prefs.edit().remove("direct_bin_name").remove("direct_bin_rows").apply()

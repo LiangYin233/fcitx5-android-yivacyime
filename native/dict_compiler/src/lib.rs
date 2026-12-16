@@ -684,7 +684,7 @@ mod tests {
         .unwrap();
         fs::write(
             src_dir.join("extra.dict.yaml"),
-            "---\nname: extra\ncolumns:\n  - text\n  - code\n  - weight\n...\n字在\tzi zai\t90\n你好\tni hao\t200\n",
+            "---\nname: extra\ncolumns:\n  - text\n  - code\n  - weight\n...\n顯著\txian zhu\t90\n你好\tni hao\t200\n",
         )
         .unwrap();
 
@@ -702,6 +702,17 @@ mod tests {
         let vcode = unsafe { yivacy_validate_dictionary_bin(c_bin.as_ptr(), &mut rows) };
         assert_eq!(vcode, 0);
         assert_eq!(rows, 3);
+
+        // The Android compiler must simplify 顯 while retaining 著 in the final image.
+        assert_eq!(
+            load_image_file(&bin_path)
+                .unwrap()
+                .lookup("xianzhu", 1)
+                .next()
+                .unwrap()
+                .text(),
+            "显著"
+        );
 
         let original_image = fs::read(&bin_path).unwrap();
         let original_manifest = fs::read(&manifest_path).unwrap();
@@ -731,6 +742,39 @@ mod tests {
         assert_eq!(rows, 0);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn replacing_the_last_source_produces_a_valid_empty_dictionary() {
+        let root = tempfile::tempdir().unwrap();
+        let src_dir = root.path().join("dicts");
+        let staged_removals = src_dir.join(".sources");
+        fs::create_dir_all(&staged_removals).unwrap();
+        let source = src_dir.join("sample.dict.yaml");
+        fs::write(&source, "---\nname: sample\n...\n你好\tni hao\t10\n").unwrap();
+        let bin_path = root.path().join("dictionary.bin");
+        let manifest_path = root.path().join("manifest.json");
+
+        assert_eq!(
+            compile_directory(&src_dir, &bin_path, &manifest_path).unwrap(),
+            1
+        );
+        fs::rename(&source, staged_removals.join(source.file_name().unwrap())).unwrap();
+        assert_eq!(
+            compile_directory(&src_dir, &bin_path, &manifest_path).unwrap(),
+            0
+        );
+
+        let c_bin = CString::new(bin_path.to_str().unwrap()).unwrap();
+        let mut rows = 99;
+        assert_eq!(
+            unsafe { yivacy_validate_dictionary_bin(c_bin.as_ptr(), &mut rows) },
+            0
+        );
+        assert_eq!(rows, 0);
+        let manifest: Value = serde_json::from_slice(&fs::read(manifest_path).unwrap()).unwrap();
+        assert_eq!(manifest["files"], json!([]));
+        assert_eq!(manifest["total_rows"], 0);
     }
 
     #[test]

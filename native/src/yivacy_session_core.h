@@ -89,7 +89,7 @@ struct RuntimeParameters {
     bool abbrev_zh_ch_sh = true;
     FuzzyPinyinOptions fuzzy;
 
-    bool octagram_context_enabled = false;
+    bool octagram_context_enabled = true;
 
     bool reranker_enabled = false;
     bool reranker_context_enabled = true;
