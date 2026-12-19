@@ -8,11 +8,11 @@ use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
-use yivacy_dict::MemoryDictionary;
-use yivacy_rime_import::{
+use yivacy_dict::importer::{
     build_sources_to_bytes, dictionary_source_parts, BuildOptions, DiagnosticSeverity,
     DictionarySourceInput,
 };
+use yivacy_dict::MemoryDictionary;
 use yivacy_user::{
     LearningStore, UserDictionaryClearScope, UserDictionaryLayer, UserDictionarySort,
 };

@@ -856,9 +856,14 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict"
-version = "0.44.6"
+version = "0.44.17"
 dependencies = [
+ "ferrous-opencc",
+ "pinyin",
  "rustc-hash",
+ "serde",
+ "serde_yaml",
+ "sha2",
  "yivacy-pinyin",
  "yivacy-rules",
  "yivacy-types",
@@ -866,7 +871,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict-compiler"
-version = "0.17.2"
+version = "0.17.3"
 dependencies = [
  "memmap2",
  "mimalloc",
@@ -874,13 +879,12 @@ dependencies = [
  "serde_json",
  "tempfile",
  "yivacy-dict",
- "yivacy-rime-import",
  "yivacy-user",
 ]
 
 [[package]]
 name = "yivacy-pinyin"
-version = "0.44.6"
+version = "0.44.17"
 dependencies = [
  "pinyin",
  "yivacy-rules",
@@ -888,29 +892,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "yivacy-rime-import"
-version = "0.44.6"
-dependencies = [
- "ferrous-opencc",
- "pinyin",
- "serde",
- "serde_yaml",
- "sha2",
- "yivacy-dict",
- "yivacy-pinyin",
- "yivacy-types",
-]
-
-[[package]]
 name = "yivacy-rules"
-version = "0.44.6"
+version = "0.44.17"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "yivacy-types"
-version = "0.44.6"
+version = "0.44.17"
 dependencies = [
  "serde",
  "yivacy-rules",
@@ -918,7 +908,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-user"
-version = "0.44.6"
+version = "0.44.17"
 dependencies = [
  "rusqlite",
  "serde",
