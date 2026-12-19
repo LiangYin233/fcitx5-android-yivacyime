@@ -856,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict"
-version = "0.44.3"
+version = "0.44.6"
 dependencies = [
  "rustc-hash",
  "yivacy-pinyin",
@@ -866,7 +866,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict-compiler"
-version = "0.17.0"
+version = "0.17.2"
 dependencies = [
  "memmap2",
  "mimalloc",
@@ -880,7 +880,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pinyin"
-version = "0.44.3"
+version = "0.44.6"
 dependencies = [
  "pinyin",
  "yivacy-rules",
@@ -889,7 +889,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rime-import"
-version = "0.44.3"
+version = "0.44.6"
 dependencies = [
  "ferrous-opencc",
  "pinyin",
@@ -903,14 +903,14 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rules"
-version = "0.44.3"
+version = "0.44.6"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "yivacy-types"
-version = "0.44.3"
+version = "0.44.6"
 dependencies = [
  "serde",
  "yivacy-rules",
@@ -918,7 +918,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-user"
-version = "0.44.3"
+version = "0.44.6"
 dependencies = [
  "rusqlite",
  "serde",

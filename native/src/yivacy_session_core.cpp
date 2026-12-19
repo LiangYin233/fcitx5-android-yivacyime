@@ -27,6 +27,28 @@
 
 namespace yivacy {
 
+void SelectedPrefix::append(std::string_view preedit, const YivacyCandidateView &candidate) {
+    code.append(preedit.substr(textBytes, candidate.consumed_code_len));
+    textBytes += std::strlen(candidate.text);
+}
+
+std::string SelectedPrefix::interruptText(InterruptCommitOption mode,
+                                          const YivacySnapshotView &view) const {
+    if (mode == InterruptCommitOption::None ||
+        view.teardown_policy == YIVACY_TEARDOWN_CANCEL_COMPOSITION) {
+        return {};
+    }
+    std::string text(view.preedit);
+    if (mode == InterruptCommitOption::FirstCandidate && view.candidates_current &&
+        view.candidate_count > 0) {
+        const auto &first = view.candidates[0];
+        text.replace(textBytes, first.consumed_code_len, first.text);
+    } else {
+        text.replace(0, textBytes, code);
+    }
+    return text;
+}
+
 namespace {
 
 const uint8_t kEmptyBufferSentinel = 0;

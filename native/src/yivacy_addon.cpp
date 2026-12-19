@@ -17,6 +17,7 @@
 #include <fcitx-utils/log.h>
 #include <fcitx-utils/standardpaths.h>
 #include <fcitx-utils/utf8.h>
+#include <fcitx/event.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/statusarea.h>
@@ -418,37 +419,27 @@ YivacySession *YivacyState::ensureSession() {
     return session_.get();
 }
 
+void YivacyState::recordSelection(const YivacySnapshotView &before, uint32_t candidateId) {
+    for (size_t i = 0; i < before.candidate_count; ++i) {
+        const auto &candidate = before.candidates[i];
+        if (candidate.id == candidateId) {
+            selectedPrefix_.append(before.preedit, candidate);
+            return;
+        }
+    }
+}
+
 void YivacyState::commitInterrupted() {
-    if (!ic_ || !composing_ || !addon_) {
-        return;
-    }
     const auto mode = *addon_->config().interruptCommit;
-    if (mode == InterruptCommitOption::None) {
+    if (!composing_ || mode == InterruptCommitOption::None) {
         return;
     }
-    // Fcitx5 core already commits clientPreedit on focus-out for clients
-    // without ClientUnfocusCommit.
-    if (!ic_->hasFocus() &&
-        !ic_->capabilityFlags().test(fcitx::CapabilityFlag::ClientUnfocusCommit)) {
-        return;
-    }
-    auto &panel = ic_->inputPanel();
-    std::string text;
-    if (mode == InterruptCommitOption::FirstCandidate && candidatesCurrent_) {
-        if (const auto *list =
-                dynamic_cast<const fcitx::CommonCandidateList *>(panel.candidateList().get());
-            list && list->totalSize() > 0) {
-            text = list->candidateFromAll(0).text().toString();
+    const auto snapshot = captureSessionSnapshot(session_.get());
+    if (const auto *view = yivacy_snapshot_view(snapshot.get())) {
+        const auto text = selectedPrefix_.interruptText(mode, *view);
+        if (!text.empty()) {
+            ic_->commitString(text);
         }
-    }
-    if (text.empty()) {
-        text = panel.clientPreedit().toStringForCommit();
-        if (text.empty()) {
-            text = panel.preedit().toStringForCommit();
-        }
-    }
-    if (!text.empty()) {
-        ic_->commitString(text);
     }
 }
 
@@ -474,6 +465,7 @@ void YivacyState::destroySession() {
     surrounding_ = {};
     ++querySeq_;
     composing_ = false;
+    clearSelection();
     session_.reset();
     engineGeneration_ = 0;
     sessionToken_ = 0;
@@ -486,6 +478,7 @@ bool YivacyState::hasPredictions() const {
 
 void YivacyState::clearUi() {
     composing_ = false;
+    clearSelection();
     if (!ic_) {
         return;
     }
@@ -522,9 +515,11 @@ void YivacyState::renderSnapshot(const YivacySnapshotView *view, bool updateCand
         return;
     }
     composing_ = true;
-    candidatesCurrent_ = view->candidates_current;
 
-    fcitx::Text preedit(view->preedit, fcitx::TextFormatFlag::Underline);
+    // Core may commit clientPreedit before deactivate() on focus-out.
+    // Explicit commits use the engine snapshot, never the display text.
+    fcitx::Text preedit(view->preedit,
+                        {fcitx::TextFormatFlag::Underline, fcitx::TextFormatFlag::DontCommit});
     preedit.setCursor(static_cast<int>(view->cursor_utf8_bytes));
 
     if (ic_->capabilityFlags().test(fcitx::CapabilityFlag::Preedit)) {
@@ -1010,8 +1005,14 @@ void YivacyAddon::activate(const fcitx::InputMethodEntry & /*entry*/,
 void YivacyAddon::deactivate(const fcitx::InputMethodEntry &entry,
                              fcitx::InputContextEvent &event) {
     auto *ic = event.inputContext();
-    if (auto *state = ic->propertyFor(&factory_)) {
-        state->commitInterrupted();
+    // Android can cycle focus after an app has replaced the composing range.
+    // Direct IM selection uses Other. Capability changes are editor-driven.
+    if (event.type() == fcitx::EventType::InputContextSwitchInputMethod &&
+        static_cast<fcitx::InputContextSwitchInputMethodEvent &>(event).reason() !=
+            fcitx::InputMethodSwitchedReason::CapabilityChanged) {
+        if (auto *state = ic->propertyFor(&factory_)) {
+            state->commitInterrupted();
+        }
     }
     reset(entry, event);
     save();
@@ -1251,6 +1252,10 @@ void YivacyAddon::selectCandidateById(fcitx::InputContext *ic, uint32_t candidat
         return;
     }
 
+    const auto before = captureSessionSnapshot(session);
+    if (!before) {
+        return;
+    }
     YivacySnapshot *rawSnap = nullptr;
     const uint32_t rc =
         yivacy_session_select_candidate_deferred(session, candidateId, &rawSnap);
@@ -1260,6 +1265,9 @@ void YivacyAddon::selectCandidateById(fcitx::InputContext *ic, uint32_t candidat
     }
     const auto *view = yivacy_snapshot_view(snap.get());
     const bool stillComposing = view && view->status != YIVACY_SNAPSHOT_STATUS_IDLE;
+    if (stillComposing) {
+        state->recordSelection(*yivacy_snapshot_view(before.get()), candidateId);
+    }
     state->renderSnapshot(view, !stillComposing);
     if (stillComposing) {
         scheduleCandidateQuery(state);
@@ -1350,6 +1358,10 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
         if (key.check(FcitxKey_BackSpace)) {
             YivacySnapshot *raw = nullptr;
             const uint32_t rc = yivacy_session_edit_backspace(session, &raw);
+            // Backspace restores all locked segments to raw input in one edit.
+            if (rc == YIVACY_OK) {
+                state->clearSelection();
+            }
             applyEditAndSchedule(state, raw, rc);
             keyEvent.filterAndAccept();
             return;

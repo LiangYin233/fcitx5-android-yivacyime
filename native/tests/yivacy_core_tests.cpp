@@ -182,6 +182,48 @@ int testEngineVersionAndParameters(const std::string &dictPath) {
     return 0;
 }
 
+int testInterruptCommit() {
+    using Mode = yivacy::InterruptCommitOption;
+    yivacy::SelectedPrefix prefix;
+    YivacyCandidateView first{};
+    first.text = "你好";
+    first.code = "nihao";
+    first.consumed_code_len = 5;
+    YivacySnapshotView view{};
+    view.teardown_policy = YIVACY_TEARDOWN_COMMIT_PREEDIT;
+    view.preedit = "nihoashijie";
+    view.candidates = &first;
+    view.candidate_count = 1;
+    view.candidates_current = true;
+    REQUIRE(prefix.interruptText(Mode::None, view).empty());
+    REQUIRE(prefix.interruptText(Mode::Pinyin, view) == "nihoashijie");
+    REQUIRE(prefix.interruptText(Mode::FirstCandidate, view) == "你好shijie");
+
+    // A correction must retain the spelling actually typed, not first.code.
+    prefix.append(view.preedit, first);
+    view.preedit = "你好shijie";
+    view.candidates_current = false;
+    REQUIRE(prefix.interruptText(Mode::FirstCandidate, view) == "nihoashijie");
+    first.text = "世";
+    first.consumed_code_len = 3;
+    view.candidates_current = true;
+    REQUIRE(prefix.interruptText(Mode::FirstCandidate, view) == "你好世jie");
+    prefix.append(view.preedit, first);
+    view.preedit = "你好世jie";
+    first.text = "界";
+    REQUIRE(prefix.interruptText(Mode::FirstCandidate, view) == "你好世界");
+    REQUIRE(prefix.interruptText(Mode::Pinyin, view) == "nihoashijie");
+    view.candidate_count = 0;
+    REQUIRE(prefix.interruptText(Mode::FirstCandidate, view) == "nihoashijie");
+
+    prefix = {};
+    view.preedit = "uu";
+    view.teardown_policy = YIVACY_TEARDOWN_CANCEL_COMPOSITION;
+    REQUIRE(prefix.interruptText(Mode::Pinyin, view).empty());
+    REQUIRE(prefix.interruptText(Mode::FirstCandidate, view).empty());
+    return 0;
+}
+
 int testCorePinyinAndPartialSelection(const std::string &dictPath) {
     yivacy::EngineOpenSpec spec;
     spec.dictionary_path = dictPath;
@@ -235,6 +277,18 @@ int testCorePinyinAndPartialSelection(const std::string &dictPath) {
     REQUIRE(selView->cursor_utf8_bytes == std::string("你好shijie").size());
     REQUIRE(!selView->committed.has_commit);
 
+    yivacy::SelectedPrefix selected;
+    const auto *before = yivacy_snapshot_view(snap.get());
+    for (size_t i = 0; i < before->candidate_count; ++i) {
+        if (before->candidates[i].id == niHaoId) {
+            selected.append(before->preedit, before->candidates[i]);
+            break;
+        }
+    }
+    using Mode = yivacy::InterruptCommitOption;
+    REQUIRE(selected.interruptText(Mode::Pinyin, *selView) == "nihaoshijie");
+    REQUIRE(selected.interruptText(Mode::FirstCandidate, *selView) == "nihaoshijie");
+
     // Backspace after a partial selection restores the full raw code.
     {
         YivacySnapshot *backRaw = nullptr;
@@ -266,6 +320,11 @@ int testCorePinyinAndPartialSelection(const std::string &dictPath) {
 
     snap = refreshSync(session.get());
     REQUIRE(snap != nullptr);
+    const auto *refreshed = yivacy_snapshot_view(snap.get());
+    REQUIRE(refreshed->candidate_count > 0);
+    REQUIRE(selected.interruptText(Mode::FirstCandidate, *refreshed) ==
+            std::string("你好") + refreshed->candidates[0].text +
+                std::string("shijie").substr(refreshed->candidates[0].consumed_code_len));
     YivacySnapshot *commitRaw = nullptr;
     REQUIRE(yivacy_session_commit(session.get(), &commitRaw) == YIVACY_OK);
     yivacy::SnapshotPtr commitSnap(commitRaw);
@@ -1108,6 +1167,8 @@ int testPunctuationMapping() {
 } // namespace
 
 int main() {
+    if (testInterruptCommit() != 0) return 1;
+    std::cout << "[PASS] testInterruptCommit\n";
     if (testPunctuationMapping() != 0) return 1;
     std::cout << "[PASS] testPunctuationMapping\n";
 

@@ -16,7 +16,23 @@
 
 namespace yivacy {
 
-inline constexpr const char *kRerankerOnnxFile = "yivacyime_lm_v3.int8.onnx";
+enum class InterruptCommitOption {
+    None = 0,
+    Pinyin = 1,
+    FirstCandidate = 2,
+};
+
+// The engine exposes selected text and unconverted ASCII code as one preedit.
+// Keep the original spelling separately, including corrections and separators.
+struct SelectedPrefix {
+    std::string code;
+    size_t textBytes = 0;
+
+    void append(std::string_view preedit, const YivacyCandidateView &candidate);
+    std::string interruptText(InterruptCommitOption mode, const YivacySnapshotView &view) const;
+};
+
+inline constexpr const char *kRerankerOnnxFile = "yivacyime_lm_v4.int8.onnx";
 
 class SurroundingContext {
 public:

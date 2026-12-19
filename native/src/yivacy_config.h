@@ -72,12 +72,6 @@ struct OpenCCProfileOptionAnnotation {
     }
 };
 
-enum class InterruptCommitOption {
-    None = 0,
-    Pinyin = 1,
-    FirstCandidate = 2,
-};
-
 struct InterruptCommitMeta {
     const char *configName;
     const char *label;
@@ -158,7 +152,7 @@ using InterruptCommitConfigOption =
 FCITX_CONFIGURATION(
     YivacyConfig,
     InterruptCommitConfigOption interruptCommit{
-        this, "InterruptCommit", "中断时预编辑处理", InterruptCommitOption::None};
+        this, "InterruptCommit", "切换输入法时预编辑处理", InterruptCommitOption::None};
     fcitx::Option<bool> learningEnabled{
         this, "LearningEnabled", "个性化学习", true};
     BoolTooltipOption abbrevFirstLetter{
