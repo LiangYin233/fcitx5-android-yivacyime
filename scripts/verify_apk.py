@@ -122,9 +122,10 @@ def verify_apk(
         if expect_reranker:
             required_assets.extend(
                 [
-                    "assets/usr/share/fcitx5/yivacy/reranker/yivacyime_lm_v4.int8.onnx",
+                    "assets/usr/share/fcitx5/yivacy/reranker/yivacyime_lm_v6.int8.onnx",
                     "assets/usr/share/fcitx5/yivacy/reranker/tokenizer.json",
                     "assets/usr/share/fcitx5/yivacy/reranker/reranker.json",
+                    "assets/usr/share/fcitx5/yivacy/reranker/LICENSES",
                 ]
             )
         for req in required_assets:

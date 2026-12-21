@@ -2,7 +2,12 @@ use std::fs;
 use std::path::Path;
 
 fn main() {
-    let manifest_path = Path::new("../../third_party/yivacy-ime/packages/engine/Cargo.toml");
+    println!("cargo:rerun-if-env-changed=YIVACY_BUILD_VERSION");
+    if let Ok(version) = std::env::var("YIVACY_BUILD_VERSION") {
+        println!("cargo:rustc-env=YIVACY_ENGINE_VERSION={version}");
+        return;
+    }
+    let manifest_path = Path::new("../../third_party/yivacy-ime/engine/Cargo.toml");
     println!("cargo:rerun-if-changed={}", manifest_path.display());
     let version = fs::read_to_string(manifest_path)
         .ok()

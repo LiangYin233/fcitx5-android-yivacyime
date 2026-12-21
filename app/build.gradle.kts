@@ -41,8 +41,8 @@ android {
         applicationId = "org.fcitx.fcitx5.android.plugin.yivacy"
         minSdk = if (enableReranker) 24 else 23
         targetSdk = 36
-        versionCode = 33
-        versionName = "0.17.3"
+        versionCode = 35
+        versionName = "0.17.5"
 
         @Suppress("UnstableApiUsage")
         externalNativeBuild {
@@ -234,6 +234,8 @@ val generateYivacyAssets by tasks.registering(GenerateYivacyAssets::class) {
             "usr/share/fcitx5/yivacy/reranker/yivacyime_lm_v2.int8.onnx",
             "usr/share/fcitx5/yivacy/reranker/yivacyime_lm_v3.int8.onnx",
             "usr/share/fcitx5/yivacy/reranker/yivacyime_lm_v4.int8.onnx",
+            "usr/share/fcitx5/yivacy/reranker/yivacyime_lm_v5.int8.onnx",
+            "usr/share/fcitx5/yivacy/reranker/yivacyime_lm_v6.int8.onnx",
             "usr/share/fcitx5/yivacy/reranker/tokenizer.json",
             "usr/share/fcitx5/yivacy/reranker/reranker.json",
         )
@@ -241,9 +243,10 @@ val generateYivacyAssets by tasks.registering(GenerateYivacyAssets::class) {
     if (enableReranker) {
         val modelDir = rootProject.layout.projectDirectory.dir("third_party/yivacy-ime/assets/reranker")
         rerankerAssets.from(
-            modelDir.file("yivacyime_lm_v4.int8.onnx"),
+            modelDir.file("yivacyime_lm_v6.int8.onnx"),
             modelDir.file("tokenizer.json"),
             modelDir.file("reranker.json"),
+            modelDir.file("LICENSES"),
         )
     }
     outputDir.set(layout.buildDirectory.dir("generated/assets/generateYivacyAssets"))

@@ -74,7 +74,7 @@ def build_android(
     ndk_path: str,
     platform_level: int,
 ) -> None:
-    engine_dir = root / "third_party" / "yivacy-ime" / "packages" / "engine"
+    engine_dir = root / "third_party" / "yivacy-ime" / "engine"
     dict_compiler_dir = root / "native" / "dict_compiler"
     env = os.environ.copy()
     env["ANDROID_NDK_HOME"] = ndk_path
@@ -103,7 +103,7 @@ def build_android(
 
 
 def build_host(root: Path, feature_mode: str) -> None:
-    manifest = root / "third_party" / "yivacy-ime" / "packages" / "engine" / "Cargo.toml"
+    manifest = root / "third_party" / "yivacy-ime" / "engine" / "Cargo.toml"
 
     feature_flags = FEATURES_MAP[feature_mode]
     cmd = [
@@ -151,6 +151,13 @@ def main() -> int:
     )
     args = parser.parse_args()
     root = args.root.resolve()
+    # Use the pinned commit date so rebuilding the same engine keeps its version.
+    date, revision = subprocess.check_output(
+        ["git", "log", "-1", "--format=%cs %h", "--abbrev=7"],
+        cwd=root / "third_party" / "yivacy-ime",
+        text=True,
+    ).split()
+    os.environ["YIVACY_BUILD_VERSION"] = f"{date.replace('-', '.')}-{revision}"
 
     if not args.host_only and args.abis.strip():
         abis = [a.strip() for a in args.abis.split(",") if a.strip()]

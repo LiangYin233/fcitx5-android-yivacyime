@@ -32,7 +32,7 @@ struct SelectedPrefix {
     std::string interruptText(InterruptCommitOption mode, const YivacySnapshotView &view) const;
 };
 
-inline constexpr const char *kRerankerOnnxFile = "yivacyime_lm_v4.int8.onnx";
+inline constexpr const char *kRerankerOnnxFile = "yivacyime_lm_v6.int8.onnx";
 
 class SurroundingContext {
 public:

@@ -43,7 +43,7 @@ Do not bump `YIVACY_FFI_ABI_VERSION`, Fcitx5 plugin `<apiVersion>` (`0.1` in `ap
 - **Strict teardown ordering**: `YivacyAddon::~YivacyAddon()` must preserve teardown order: set `alive_` to `false` → clear action connections and menu → `worker_->shutdown()` (joins worker so no off-thread query outlives engine/store) → `destroyAllSessions()` → `engine_.reset()` → `learningStore_.reset()` (flushes and destroys `user.db`).
 - **No built-in dictionary & SAF sync**: No dictionary is bundled in the APK (`stageYivacyAssets` removes any stale `dictionary.bin` and `verify_apk.py` rejects it). Rime `.dict.yaml` parsing and merging stay exclusively in `native/dict_compiler` (`yivacy_dict::importer`, invoked through `YivacyDictCompiler` JNI inside `DictionaryCompileService`, a bound service in the separate `:dictionary_compiler` process, with an 8 MB Rust worker thread stack), writing `dictionary.bin` before `manifest.json` atomically via `.tmp` + `sync_all` + `rename` inside app-private storage, then copying `dictionary.bin` (and optional `octagram.gram`) to Fcitx5's `data/yivacy/` via SAF (`FcitxSyncHelper`).
 - **Hot-reload on activation**: `YivacyAddon::activate` compares `FileSignature` (existence, path, size, mtime) of `yivacy/dictionary.bin` and `yivacy/octagram.gram` via `reloadIfDataChanged()` and reopens the engine when changed, or when a ready `yivacy/user.db.pending` exists (applied over `user.db` in `openEngineFromConfig`). A failed engine open clears the stored signatures so the next activation retries.
-- **Reranker pre-flight & open fallbacks**: `openYivacyEngine` validates `yivacyime_lm_v4.int8.onnx`, `tokenizer.json`, `reranker.json`, and sibling `libonnxruntime.so` before enabling ONNX reranking; `openEngineFromConfig` retries without octagram on `YIVACY_OPEN_STAGE_OCTAGRAM` failure and with an empty dictionary on `YIVACY_OPEN_STAGE_DICTIONARY` failure.
+- **Reranker pre-flight & open fallbacks**: `openYivacyEngine` validates `yivacyime_lm_v6.int8.onnx`, `tokenizer.json`, `reranker.json`, and sibling `libonnxruntime.so` before enabling ONNX reranking; `openEngineFromConfig` retries without octagram on `YIVACY_OPEN_STAGE_OCTAGRAM` failure and with an empty dictionary on `YIVACY_OPEN_STAGE_DICTIONARY` failure.
 
 ### Accepted assumptions & known exposure
 
@@ -65,11 +65,11 @@ The plugin semantic version (`x.x.x`) is independent from the pinned upstream Yi
 | Group | Scope | Canonical version | Synchronized files |
 | --- | --- | --- | --- |
 | PLUGIN | `app/`, `native/`, `native/dict_compiler` | `app/build.gradle.kts` (`versionName`, `versionCode`) | `native/CMakeLists.txt` (`VERSION`), `native/dict_compiler/Cargo.toml` (`package.version`), `app/src/main/assets/usr/share/fcitx5/addon/yivacy.conf` (`Version`) |
-| ENGINE | `third_party/yivacy-ime` submodule | `third_party/yivacy-ime/packages/engine/Cargo.toml`: `workspace.package.version` | Exposed at runtime via `yivacy_ffi_engine_version()`; updated only via submodule bumps |
+| ENGINE | `third_party/yivacy-ime` submodule | Pinned commit, passed as `YIVACY_BUILD_VERSION` by `scripts/build_rust_ffi.py` | Exposed at runtime via `yivacy_ffi_engine_version()`; updated only via submodule bumps |
 
 Keep `app/src/main/res/xml/plugin.xml` `<apiVersion>` (`0.1`) aligned with `fcitx5-android`'s plugin API rather than the plugin release version.
 
-Native Rust builds use Rust toolchain `1.96.0` (`scripts/build_rust_ffi.py` and `.github/workflows/build.yml`). `native/dict_compiler` has its own standalone Cargo workspace (`[workspace]` in `native/dict_compiler/Cargo.toml`, target dir `native/dict_compiler/target/`), while upstream `yivacy-ffi` builds from `third_party/yivacy-ime/packages/engine/Cargo.toml` (target dir `third_party/yivacy-ime/packages/engine/target/`), and both stage static libraries into `build/rust-ffi/<abi>/` (or `build/rust-ffi/host/`).
+Native Rust builds use Rust toolchain `1.96.0` (`scripts/build_rust_ffi.py` and `.github/workflows/build.yml`). `native/dict_compiler` has its own standalone Cargo workspace (`[workspace]` in `native/dict_compiler/Cargo.toml`, target dir `native/dict_compiler/target/`), while upstream `yivacy-ffi` builds from `third_party/yivacy-ime/engine/Cargo.toml` (target dir `third_party/yivacy-ime/engine/target/`), and both stage static libraries into `build/rust-ffi/<abi>/` (or `build/rust-ffi/host/`).
 
 ### Version increments & build variants
 
@@ -86,7 +86,7 @@ Build variants must pair with matching `fcitx5-android` host builds:
 - **Prepare dependencies** (once per checkout or when `.deps/` is missing): `python3 scripts/prepare_fcitx5_deps.py` (fetches pinned `fcitx5` commit and `fcitx5-android/prebuilt` `libuv` + `libintl-lite`).
 - **Rust unit tests**:
   - `cargo +1.96.0 test --manifest-path native/dict_compiler/Cargo.toml`
-  - `cargo +1.96.0 test --manifest-path third_party/yivacy-ime/packages/engine/Cargo.toml -p yivacy-ffi`
+  - `cargo +1.96.0 test --manifest-path third_party/yivacy-ime/engine/Cargo.toml -p yivacy-ffi`
 - **Host C++ core tests** (run when changing `native/src/yivacy_session_core.*`, `native/tests/`, or FFI integration):
   - `python3 scripts/gen_smoke_dict.py build/ci/dictionary.bin`
   - `python3 scripts/build_rust_ffi.py --host-only --features-mode full`
