@@ -1345,8 +1345,11 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
                 return;
             }
         }
-        // Any other key drops the idle predictions before normal processing.
         clearPredictionUi(ic);
+        if (key.check(FcitxKey_BackSpace)) {
+            keyEvent.filterAndAccept();
+            return;
+        }
     }
 
     if (composing) {
