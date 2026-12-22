@@ -41,8 +41,8 @@ android {
         applicationId = "org.fcitx.fcitx5.android.plugin.yivacy"
         minSdk = if (enableReranker) 24 else 23
         targetSdk = 36
-        versionCode = 38
-        versionName = "0.17.8"
+        versionCode = 39
+        versionName = "0.17.9"
 
         @Suppress("UnstableApiUsage")
         externalNativeBuild {
@@ -228,16 +228,10 @@ val generateYivacyAssets by tasks.registering(GenerateYivacyAssets::class) {
     group = "yivacy"
     description = "Generate the packaged Fcitx5 assets and their descriptor"
     staticAssets.from(fileTree("src/main/assets") {
-        exclude("descriptor.json", "usr/share/fcitx5/yivacy/dictionary.bin")
-        // These outputs were generated in src/main/assets by older builds.
         exclude(
-            "usr/share/fcitx5/yivacy/reranker/yivacyime_lm_v2.int8.onnx",
-            "usr/share/fcitx5/yivacy/reranker/yivacyime_lm_v3.int8.onnx",
-            "usr/share/fcitx5/yivacy/reranker/yivacyime_lm_v4.int8.onnx",
-            "usr/share/fcitx5/yivacy/reranker/yivacyime_lm_v5.int8.onnx",
-            "usr/share/fcitx5/yivacy/reranker/yivacyime_lm_v6.int8.onnx",
-            "usr/share/fcitx5/yivacy/reranker/tokenizer.json",
-            "usr/share/fcitx5/yivacy/reranker/reranker.json",
+            "descriptor.json",
+            "usr/share/fcitx5/yivacy/dictionary.bin",
+            "usr/share/fcitx5/yivacy/reranker/**",
         )
     })
     if (enableReranker) {

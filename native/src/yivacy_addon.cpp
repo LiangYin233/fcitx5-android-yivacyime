@@ -303,12 +303,12 @@ public:
         }
         const bool pinned = (word->attributesMask() & YIVACY_CANDIDATE_ATTR_PINNED) != 0;
         std::vector<fcitx::CandidateAction> actions;
-        actions.push_back(makeAction(0, "屏蔽候选"));
-        actions.push_back(makeAction(1, pinned ? "取消置顶候选" : "置顶候选"));
-        actions.push_back(makeAction(3, "提高词频"));
-        actions.push_back(makeAction(4, "降低词频"));
+        actions.push_back(makeAction(kBlock, "屏蔽候选"));
+        actions.push_back(makeAction(kPin, pinned ? "取消置顶候选" : "置顶候选"));
+        actions.push_back(makeAction(kIncreaseCount, "提高词频"));
+        actions.push_back(makeAction(kDecreaseCount, "降低词频"));
         if ((word->attributesMask() & YIVACY_CANDIDATE_ATTR_USER) != 0) {
-            actions.push_back(makeAction(2, "删除用户词"));
+            actions.push_back(makeAction(kDeleteUserEntry, "删除用户词"));
         }
         return actions;
     }
@@ -323,22 +323,22 @@ public:
         }
         uint32_t action = 0;
         switch (id) {
-        case 0:
+        case kBlock:
             action = YIVACY_CANDIDATE_ACTION_BLOCK;
             break;
-        case 1:
+        case kPin:
             action = YIVACY_CANDIDATE_ACTION_PIN;
             break;
-        case 2:
+        case kDeleteUserEntry:
             if ((word->attributesMask() & YIVACY_CANDIDATE_ATTR_USER) == 0) {
                 return;
             }
             action = YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY;
             break;
-        case 3:
+        case kIncreaseCount:
             addon_->adjustCandidateCount(ic_, word->candidateId(), 1);
             return;
-        case 4:
+        case kDecreaseCount:
             addon_->adjustCandidateCount(ic_, word->candidateId(), -1);
             return;
         default:
@@ -348,6 +348,13 @@ public:
     }
 
 private:
+    enum ActionId {
+        kBlock = 0,
+        kPin = 1,
+        kDeleteUserEntry = 2,
+        kIncreaseCount = 3,
+        kDecreaseCount = 4,
+    };
     static fcitx::CandidateAction makeAction(int id, const char *text) {
         fcitx::CandidateAction action;
         action.setId(id);
@@ -793,20 +800,21 @@ void YivacyAddon::initStatusActions() {
 
     emojiAction_ = registerToggleAction(
         uiManager, "yivacy-emoji", "表情联想", "完整词条匹配时显示 Emoji 候选",
-        [this]() { toggleEmoji(); });
+        [this]() { toggleOption(config_.emojiEnabled); });
     symbolAction_ = registerToggleAction(
         uiManager, "yivacy-symbol", "符号联想", "完整词条匹配时显示符号候选",
-        [this]() { toggleSymbol(); });
+        [this]() { toggleOption(config_.symbolEnabled); });
+    // Prediction and punctuation are purely input-layer behaviour, so no engine reopen.
     predictionAction_ = registerToggleAction(
         uiManager, "yivacy-prediction", "联想", "上屏后联想下一个字或词",
-        [this]() { togglePrediction(); });
+        [this]() { toggleOption(config_.predictionEnabled, false); });
 
     // fcitx5-android resolves keyboard key labels by looking for a status action
     // named "punctuation"; the mapping itself comes from the punctuation addon
     // that ships with the host app.
     punctuationAction_ = registerToggleAction(
         uiManager, "punctuation", "", "中文标点",
-        [this]() { toggleChinesePunctuation(); });
+        [this]() { toggleOption(config_.chinesePunctuation, false); });
     if (punctuationAction_->id() == 0) {
         // The official punctuation addon already owns this name, so the host
         // keeps reading its mapping and we only keep our own conversion.
@@ -925,20 +933,9 @@ void YivacyAddon::toggleOpenCC() {
     setOpenCCProfile(next);
 }
 
-void YivacyAddon::toggleEmoji() {
-    config_.emojiEnabled.setValue(!*config_.emojiEnabled);
-    saveConfigAndApply();
-}
-
-void YivacyAddon::toggleSymbol() {
-    config_.symbolEnabled.setValue(!*config_.symbolEnabled);
-    saveConfigAndApply();
-}
-
-void YivacyAddon::togglePrediction() {
-    // Purely input-layer behaviour, so no engine reopen and no session teardown.
-    config_.predictionEnabled.setValue(!*config_.predictionEnabled);
-    saveConfigAndApply(false);
+void YivacyAddon::toggleOption(BoolTooltipOption &option, bool checkEngine) {
+    option.setValue(!*option);
+    saveConfigAndApply(checkEngine);
 }
 
 void YivacyAddon::clearAllPredictionUis() {
@@ -953,12 +950,6 @@ void YivacyAddon::clearAllPredictionUis() {
         }
         return true;
     });
-}
-
-void YivacyAddon::toggleChinesePunctuation() {
-    // Purely input-layer behaviour, so no engine reopen and no session teardown.
-    config_.chinesePunctuation.setValue(!*config_.chinesePunctuation);
-    saveConfigAndApply(false);
 }
 
 void YivacyAddon::setConfig(const fcitx::RawConfig &raw) {
@@ -1306,6 +1297,90 @@ void YivacyAddon::moveCompositionCursor(YivacyState *state, int32_t delta) {
     applyEditAndSchedule(state, raw, rc);
 }
 
+bool YivacyAddon::handleComposingKey(fcitx::InputContext *ic,
+                                     YivacyState *state,
+                                     YivacySession *session,
+                                     const fcitx::Key &key,
+                                     const YivacySnapshotView &curView,
+                                     fcitx::CandidateList *candidateList,
+                                     bool inExtensionMode) {
+    if (key.check(FcitxKey_Escape)) {
+        cancelComposition(state);
+        return true;
+    }
+    if (key.check(FcitxKey_BackSpace)) {
+        YivacySnapshot *raw = nullptr;
+        const uint32_t rc = yivacy_session_edit_backspace(session, &raw);
+        // Backspace restores all locked segments to raw input in one edit.
+        if (rc == YIVACY_OK) {
+            state->clearSelection();
+        }
+        applyEditAndSchedule(state, raw, rc);
+        return true;
+    }
+    if (key.check(FcitxKey_Delete)) {
+        YivacySnapshot *raw = nullptr;
+        const uint32_t rc = yivacy_session_edit_delete(session, &raw);
+        applyEditAndSchedule(state, raw, rc);
+        return true;
+    }
+    if (key.check(FcitxKey_Home) || key.check(FcitxKey_End)) {
+        const int target = key.check(FcitxKey_Home) ? 0 : std::numeric_limits<int>::max();
+        const int32_t delta =
+            computePreeditCursorDelta(curView.preedit, curView.cursor_utf8_bytes, target);
+        if (delta != 0) {
+            moveCompositionCursor(state, delta);
+        }
+        return true;
+    }
+    if (key.check(FcitxKey_Left) || key.check(FcitxKey_Right)) {
+        moveCompositionCursor(state, key.check(FcitxKey_Left) ? -1 : 1);
+        return true;
+    }
+    if (key.check(FcitxKey_Return) || key.check(FcitxKey_KP_Enter)) {
+        if (curView.preedit && curView.preedit[0] != '\0') {
+            state->commitExternal(curView.preedit);
+        }
+        cancelComposition(state);
+        return true;
+    }
+    return handleCandidateListKey(ic, key, candidateList, inExtensionMode, state);
+}
+
+bool YivacyAddon::handleChinesePunctuationKey(YivacyState *state,
+                                              const fcitx::Key &key,
+                                              uint32_t cp,
+                                              bool composing,
+                                              fcitx::KeyEvent &keyEvent) {
+    const QuoteKind quote = quoteKind(key.sym());
+    // While composing, the apostrophe stays the pinyin syllable separator.
+    if (quote == QuoteKind::Double || (quote == QuoteKind::Single && !composing)) {
+        if (composing) {
+            commitComposition(state);
+        }
+        state->commitExternal(
+            quotePunctuation(quote, state->takeQuoteClosing(quote == QuoteKind::Single)));
+        keyEvent.filterAndAccept();
+        return true;
+    }
+    if (const char *punct =
+            chinesePunctuation(key.sym(), key.states().test(fcitx::KeyState::Shift))) {
+        if (composing) {
+            commitComposition(state);
+        }
+        state->commitExternal(punct);
+        keyEvent.filterAndAccept();
+        return true;
+    }
+    if (composing && cp >= 0x20 && cp != 0x7F && !isComposingInputChar(cp)) {
+        // Not part of the Chinese punctuation set: keep the character as the
+        // client sends it, but end the composition so no preedit is left.
+        commitComposition(state);
+        return true;
+    }
+    return false;
+}
+
 void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
                            fcitx::KeyEvent &keyEvent) {
     if (keyEvent.isRelease()) {
@@ -1352,90 +1427,19 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
         }
     }
 
-    if (composing) {
-        if (key.check(FcitxKey_Escape)) {
-            cancelComposition(state);
-            keyEvent.filterAndAccept();
-            return;
-        }
-        if (key.check(FcitxKey_BackSpace)) {
-            YivacySnapshot *raw = nullptr;
-            const uint32_t rc = yivacy_session_edit_backspace(session, &raw);
-            // Backspace restores all locked segments to raw input in one edit.
-            if (rc == YIVACY_OK) {
-                state->clearSelection();
-            }
-            applyEditAndSchedule(state, raw, rc);
-            keyEvent.filterAndAccept();
-            return;
-        }
-        if (key.check(FcitxKey_Delete)) {
-            YivacySnapshot *raw = nullptr;
-            const uint32_t rc = yivacy_session_edit_delete(session, &raw);
-            applyEditAndSchedule(state, raw, rc);
-            keyEvent.filterAndAccept();
-            return;
-        }
-        if (key.check(FcitxKey_Home) || key.check(FcitxKey_End)) {
-            const int target = key.check(FcitxKey_Home) ? 0 : std::numeric_limits<int>::max();
-            const int32_t delta =
-                computePreeditCursorDelta(curView->preedit, curView->cursor_utf8_bytes, target);
-            if (delta != 0) {
-                moveCompositionCursor(state, delta);
-            }
-            keyEvent.filterAndAccept();
-            return;
-        }
-        if (key.check(FcitxKey_Left) || key.check(FcitxKey_Right)) {
-            moveCompositionCursor(state, key.check(FcitxKey_Left) ? -1 : 1);
-            keyEvent.filterAndAccept();
-            return;
-        }
-        if (key.check(FcitxKey_Return) || key.check(FcitxKey_KP_Enter)) {
-            if (curView->preedit && curView->preedit[0] != '\0') {
-                state->commitExternal(curView->preedit);
-            }
-            cancelComposition(state);
-            keyEvent.filterAndAccept();
-            return;
-        }
-        if (handleCandidateListKey(ic, key, candidateList.get(), inExtensionMode, state)) {
-            keyEvent.filterAndAccept();
-            return;
-        }
+    if (composing &&
+        handleComposingKey(ic, state, session, key, *curView, candidateList.get(), inExtensionMode)) {
+        keyEvent.filterAndAccept();
+        return;
     }
 
     const uint32_t cp = fcitx::Key::keySymToUnicode(key.sym());
 
     // Outside uu extension modes no symbol enters the input code: the composition
     // is committed first, then the symbol goes straight to the client.
-    if (!inExtensionMode && *config_.chinesePunctuation) {
-        const QuoteKind quote = quoteKind(key.sym());
-        // While composing, the apostrophe stays the pinyin syllable separator.
-        if (quote == QuoteKind::Double || (quote == QuoteKind::Single && !composing)) {
-            if (composing) {
-                commitComposition(state);
-            }
-            state->commitExternal(
-                quotePunctuation(quote, state->takeQuoteClosing(quote == QuoteKind::Single)));
-            keyEvent.filterAndAccept();
-            return;
-        }
-        if (const char *punct =
-                chinesePunctuation(key.sym(), key.states().test(fcitx::KeyState::Shift))) {
-            if (composing) {
-                commitComposition(state);
-            }
-            state->commitExternal(punct);
-            keyEvent.filterAndAccept();
-            return;
-        }
-        if (composing && cp >= 0x20 && cp != 0x7F && !isComposingInputChar(cp)) {
-            // Not part of the Chinese punctuation set: keep the character as the
-            // client sends it, but end the composition so no preedit is left.
-            commitComposition(state);
-            return;
-        }
+    if (!inExtensionMode && *config_.chinesePunctuation &&
+        handleChinesePunctuationKey(state, key, cp, composing, keyEvent)) {
+        return;
     }
 
     const bool acceptChar = composing ? isComposingInputChar(cp) : (cp >= 'a' && cp <= 'z');

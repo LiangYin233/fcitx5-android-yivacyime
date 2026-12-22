@@ -186,10 +186,7 @@ private:
     void updateIcActions(fcitx::InputContext *ic) const;
     void setOpenCCProfile(OpenCCProfileOption profile);
     void toggleOpenCC();
-    void toggleEmoji();
-    void toggleSymbol();
-    void togglePrediction();
-    void toggleChinesePunctuation();
+    void toggleOption(BoolTooltipOption &option, bool checkEngine = true);
     void saveConfigAndApply(bool checkEngine = true);
     void reloadIfDataChanged(bool checkPendingUserDb = false);
     EngineConfigSnapshot currentEngineConfig() const;
@@ -203,6 +200,18 @@ private:
                               YivacySnapshot *rawSnapshot,
                               uint32_t statusCode);
     void moveCompositionCursor(YivacyState *state, int32_t delta);
+    bool handleComposingKey(fcitx::InputContext *ic,
+                            YivacyState *state,
+                            YivacySession *session,
+                            const fcitx::Key &key,
+                            const YivacySnapshotView &curView,
+                            fcitx::CandidateList *candidateList,
+                            bool inExtensionMode);
+    bool handleChinesePunctuationKey(YivacyState *state,
+                                     const fcitx::Key &key,
+                                     uint32_t cp,
+                                     bool composing,
+                                     fcitx::KeyEvent &keyEvent);
     void onWorkerResult(QueryTicket ticket, uint32_t statusCode, QueryResultPtr result);
 
     fcitx::Instance *instance_;

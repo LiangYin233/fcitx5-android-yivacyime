@@ -337,13 +337,14 @@ private fun ModelSection(
 }
 
 @Composable
-private fun FileActions(
+internal fun FileActions(
     description: String,
     removeLabel: String,
     onRemove: () -> Unit,
+    rememberKey: Any? = Unit,
     actions: @Composable (dismiss: () -> Unit) -> Unit = {},
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember(rememberKey) { mutableStateOf(false) }
     Box {
         IconButton(onClick = { expanded = true }) {
             Icon(Icons.Default.MoreVert, contentDescription = description)

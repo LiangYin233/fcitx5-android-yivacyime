@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <iterator>
+#include <string>
 #include <fcitx-config/configuration.h>
 #include <fcitx-config/option.h>
 
@@ -33,88 +34,84 @@ inline constexpr OpenCCProfileMeta kOpenCCProfiles[] = {
 };
 inline constexpr size_t kOpenCCProfileCount = std::size(kOpenCCProfiles);
 
-inline const OpenCCProfileMeta &openccProfileMeta(OpenCCProfileOption profile) noexcept {
-    const auto idx = static_cast<size_t>(profile);
-    return kOpenCCProfiles[idx < kOpenCCProfileCount ? idx : 0];
+template <typename Enum>
+struct EnumConfigTraits;
+
+template <typename Enum>
+concept ConfigEnum = requires {
+    EnumConfigTraits<Enum>::kEntries;
+};
+
+template <ConfigEnum Enum>
+inline const auto &enumConfigMeta(Enum value) noexcept {
+    const auto &entries = EnumConfigTraits<Enum>::kEntries;
+    const auto idx = static_cast<size_t>(value);
+    return entries[idx < std::size(entries) ? idx : 0];
 }
 
-inline void marshallOption(fcitx::RawConfig &config,
-                           const OpenCCProfileOption value) {
-    config = openccProfileMeta(value).configName;
+template <ConfigEnum Enum>
+inline void marshallOption(fcitx::RawConfig &config, const Enum value) {
+    config = enumConfigMeta(value).configName;
 }
 
-inline bool unmarshallOption(OpenCCProfileOption &value,
+template <ConfigEnum Enum>
+inline bool unmarshallOption(Enum &value,
                              const fcitx::RawConfig &config,
                              bool /*partial*/) {
+    const auto &entries = EnumConfigTraits<Enum>::kEntries;
     const auto &raw = config.value();
-    for (size_t i = 0; i < kOpenCCProfileCount; ++i) {
-        if (raw == kOpenCCProfiles[i].configName) {
-            value = static_cast<OpenCCProfileOption>(i);
+    for (size_t i = 0; i < std::size(entries); ++i) {
+        if (raw == entries[i].configName) {
+            value = static_cast<Enum>(i);
             return true;
         }
     }
     return false;
 }
 
-inline void dumpDescriptionHelper(fcitx::RawConfig &config, OpenCCProfileOption *) {
-    for (size_t i = 0; i < kOpenCCProfileCount; ++i) {
-        config.setValueByPath("Enum/" + std::to_string(i), kOpenCCProfiles[i].configName);
+template <ConfigEnum Enum>
+inline void dumpDescriptionHelper(fcitx::RawConfig &config, Enum *) {
+    const auto &entries = EnumConfigTraits<Enum>::kEntries;
+    for (size_t i = 0; i < std::size(entries); ++i) {
+        config.setValueByPath("Enum/" + std::to_string(i), entries[i].configName);
     }
 }
 
-struct OpenCCProfileOptionAnnotation {
+template <ConfigEnum Enum>
+struct EnumOptionAnnotation {
     bool skipDescription() const { return false; }
     bool skipSave() const { return false; }
     void dumpDescription(fcitx::RawConfig &config) const {
-        for (size_t i = 0; i < kOpenCCProfileCount; ++i) {
-            config.setValueByPath("EnumI18n/" + std::to_string(i), kOpenCCProfiles[i].label);
+        const auto &entries = EnumConfigTraits<Enum>::kEntries;
+        for (size_t i = 0; i < std::size(entries); ++i) {
+            config.setValueByPath("EnumI18n/" + std::to_string(i), entries[i].label);
         }
     }
 };
+
+template <>
+struct EnumConfigTraits<OpenCCProfileOption> {
+    static constexpr const auto &kEntries = kOpenCCProfiles;
+};
+
+inline const OpenCCProfileMeta &openccProfileMeta(OpenCCProfileOption profile) noexcept {
+    return enumConfigMeta(profile);
+}
 
 struct InterruptCommitMeta {
     const char *configName;
     const char *label;
 };
 
-inline constexpr size_t kInterruptCommitCount = 3;
-inline constexpr InterruptCommitMeta kInterruptCommits[kInterruptCommitCount] = {
+inline constexpr InterruptCommitMeta kInterruptCommits[] = {
     {"None", "不上屏"},
     {"Pinyin", "上屏拼音"},
     {"FirstCandidate", "上屏第一个选项"},
 };
 
-inline void marshallOption(fcitx::RawConfig &config,
-                           const InterruptCommitOption value) {
-    config = kInterruptCommits[static_cast<size_t>(value)].configName;
-}
-
-inline bool unmarshallOption(InterruptCommitOption &value,
-                             const fcitx::RawConfig &config,
-                             bool /*partial*/) {
-    for (size_t i = 0; i < kInterruptCommitCount; ++i) {
-        if (config.value() == kInterruptCommits[i].configName) {
-            value = static_cast<InterruptCommitOption>(i);
-            return true;
-        }
-    }
-    return false;
-}
-
-inline void dumpDescriptionHelper(fcitx::RawConfig &config, InterruptCommitOption *) {
-    for (size_t i = 0; i < kInterruptCommitCount; ++i) {
-        config.setValueByPath("Enum/" + std::to_string(i), kInterruptCommits[i].configName);
-    }
-}
-
-struct InterruptCommitOptionAnnotation {
-    bool skipDescription() const { return false; }
-    bool skipSave() const { return false; }
-    void dumpDescription(fcitx::RawConfig &config) const {
-        for (size_t i = 0; i < kInterruptCommitCount; ++i) {
-            config.setValueByPath("EnumI18n/" + std::to_string(i), kInterruptCommits[i].label);
-        }
-    }
+template <>
+struct EnumConfigTraits<InterruptCommitOption> {
+    static constexpr const auto &kEntries = kInterruptCommits;
 };
 
 FCITX_CONFIGURATION(
@@ -144,10 +141,10 @@ using FuzzyTooltipOption =
 using CandidateTagsTooltipOption =
     fcitx::OptionWithAnnotation<YivacyCandidateTagsConfig, fcitx::ToolTipAnnotation>;
 using OpenCCOption =
-    fcitx::OptionWithAnnotation<OpenCCProfileOption, OpenCCProfileOptionAnnotation>;
+    fcitx::OptionWithAnnotation<OpenCCProfileOption, EnumOptionAnnotation<OpenCCProfileOption>>;
 
 using InterruptCommitConfigOption =
-    fcitx::OptionWithAnnotation<InterruptCommitOption, InterruptCommitOptionAnnotation>;
+    fcitx::OptionWithAnnotation<InterruptCommitOption, EnumOptionAnnotation<InterruptCommitOption>>;
 
 FCITX_CONFIGURATION(
     YivacyConfig,

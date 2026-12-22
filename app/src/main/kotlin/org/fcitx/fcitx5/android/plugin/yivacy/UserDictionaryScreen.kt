@@ -2,6 +2,7 @@ package org.fcitx.fcitx5.android.plugin.yivacy
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -31,6 +32,92 @@ private enum class DictionaryCategory(val label: String, val layer: UserDictiona
     Frequency("智能调频", UserDictionaryLayer.Frequency),
     Context("上下文", null),
     Candidates("候选管理", null),
+}
+
+private fun UserDictionaryQuery.filterFor(category: DictionaryCategory): PageQuery? = when (category) {
+    DictionaryCategory.Permanent -> permanent
+    DictionaryCategory.Frequency -> frequency
+    DictionaryCategory.Context -> bigrams
+    DictionaryCategory.Candidates -> null
+}
+
+private fun UserDictionaryQuery.withFilter(category: DictionaryCategory, next: PageQuery): UserDictionaryQuery =
+    when (category) {
+        DictionaryCategory.Permanent -> copy(permanent = next)
+        DictionaryCategory.Frequency -> copy(frequency = next)
+        DictionaryCategory.Context -> copy(bigrams = next)
+        DictionaryCategory.Candidates -> this
+    }
+
+private fun UserDictionaryState.countFor(category: DictionaryCategory): Long = when (category) {
+    DictionaryCategory.Permanent -> permanentCount
+    DictionaryCategory.Frequency -> frequencyCount
+    DictionaryCategory.Context -> bigramCount
+    DictionaryCategory.Candidates -> overrides.totalCount
+}
+
+private fun LazyListScope.dictionaryItems(
+    category: DictionaryCategory,
+    data: UserDictionaryState,
+    filter: PageQuery?,
+    page: Page<*>,
+    onClearSearch: () -> Unit,
+    onDeleteBigram: (ContextBigram) -> Unit,
+    onDeleteUserEntry: (UserDictionaryLayer, UserDictionaryEntry) -> Unit,
+    onDeleteUserOverride: (CandidateOverrideEntry) -> Unit,
+) {
+    val layer = category.layer
+    if (page.entries.isEmpty()) {
+        item("empty") {
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when {
+                    category == DictionaryCategory.Candidates -> {
+                        Text("暂无屏蔽或置顶的候选")
+                        Text("输入时长按候选词即可屏蔽或置顶。", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    filter != null && filter.search.isNotBlank() -> {
+                        Text("没有匹配「${filter.search.trim()}」的记录")
+                        TextButton(onClick = onClearSearch) { Text("清除搜索") }
+                    }
+                    layer != null -> Text(layer.emptyText)
+                    else -> Text("暂无上下文联想记录")
+                }
+            }
+        }
+        return
+    }
+    when (category) {
+        DictionaryCategory.Context -> items(data.bigrams.entries) { entry ->
+            DictionaryRow(
+                "${entry.previousWord} → ${entry.nextWord}", null,
+                "${formatRows(entry.frequency)} 次", "删除上下文搭配",
+            ) { onDeleteBigram(entry) }
+        }
+        DictionaryCategory.Permanent, DictionaryCategory.Frequency -> {
+            val wordLayer = checkNotNull(layer)
+            val entries = if (wordLayer == UserDictionaryLayer.Permanent) {
+                data.permanentPage.entries
+            } else {
+                data.frequencyPage.entries
+            }
+            items(entries) { entry ->
+                DictionaryRow(
+                    entry.text, entry.code,
+                    "${wordLayer.frequencyHeader} ${entry.frequency?.let(::formatRows) ?: "—"}",
+                    "删除词条", probation = entry.probation,
+                ) { onDeleteUserEntry(wordLayer, entry) }
+            }
+        }
+        DictionaryCategory.Candidates -> items(data.overrides.entries) { entry ->
+            DictionaryRow(entry.text, entry.code, entry.kind.label, "取消${entry.kind.label}") {
+                onDeleteUserOverride(entry)
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -64,29 +151,20 @@ internal fun UserDictionaryScreen(
     var category by rememberSaveable { mutableStateOf(DictionaryCategory.Permanent) }
     var showManagement by rememberSaveable { mutableStateOf(false) }
     val focus = LocalFocusManager.current
-    val filter = when (category) {
-        DictionaryCategory.Permanent -> query.permanent
-        DictionaryCategory.Frequency -> query.frequency
-        DictionaryCategory.Context -> query.bigrams
-        DictionaryCategory.Candidates -> null
-    }
+    val filter = query.filterFor(category)
     fun changeFilter(next: PageQuery) {
-        onChangeQuery(when (category) {
-            DictionaryCategory.Permanent -> query.copy(permanent = next)
-            DictionaryCategory.Frequency -> query.copy(frequency = next)
-            DictionaryCategory.Context -> query.copy(bigrams = next)
-            DictionaryCategory.Candidates -> return
-        })
+        if (filter != null) {
+            onChangeQuery(query.withFilter(category, next))
+        }
     }
 
-    val layer = category.layer
-    val words = when (layer) {
-        UserDictionaryLayer.Permanent -> data.permanentPage
-        UserDictionaryLayer.Frequency -> data.frequencyPage
-        null -> null
-    }
     val isContext = category == DictionaryCategory.Context
-    val page = words ?: if (isContext) data.bigrams else data.overrides
+    val page = when (category) {
+        DictionaryCategory.Permanent -> data.permanentPage
+        DictionaryCategory.Frequency -> data.frequencyPage
+        DictionaryCategory.Context -> data.bigrams
+        DictionaryCategory.Candidates -> data.overrides
+    }
     // Each category keeps its position until its own page or filters change.
     val permanentScroll = rememberSaveable(
         data.permanentPage.pageIndex, query.permanent.search, query.permanent.sort, saver = LazyListState.Saver,
@@ -106,12 +184,6 @@ internal fun UserDictionaryScreen(
     ) {
         PrimaryTabRow(selectedTabIndex = category.ordinal) {
             DictionaryCategory.entries.forEach { option ->
-                val count = when (option) {
-                    DictionaryCategory.Permanent -> data.permanentCount
-                    DictionaryCategory.Frequency -> data.frequencyCount
-                    DictionaryCategory.Context -> data.bigramCount
-                    DictionaryCategory.Candidates -> data.overrides.totalCount
-                }
                 Tab(
                     selected = category == option,
                     onClick = {
@@ -121,7 +193,7 @@ internal fun UserDictionaryScreen(
                     modifier = Modifier.padding(vertical = 8.dp),
                 ) {
                     Text(option.label, style = MaterialTheme.typography.labelLarge)
-                    Text(formatRows(count), style = MaterialTheme.typography.labelMedium)
+                    Text(formatRows(data.countFor(option)), style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -177,49 +249,16 @@ internal fun UserDictionaryScreen(
                     }
                 }
             }
-            if (page.entries.isEmpty()) {
-                item("empty") {
-                    Column(
-                        Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        when {
-                            category == DictionaryCategory.Candidates -> {
-                                Text("暂无屏蔽或置顶的候选")
-                                Text("输入时长按候选词即可屏蔽或置顶。", style = MaterialTheme.typography.bodyMedium)
-                            }
-                            filter != null && filter.search.isNotBlank() -> {
-                                Text("没有匹配「${filter.search.trim()}」的记录")
-                                TextButton(onClick = { changeFilter(filter.copy(search = "", page = 0)) }) { Text("清除搜索") }
-                            }
-                            layer != null -> Text(layer.emptyText)
-                            else -> Text("暂无上下文联想记录")
-                        }
-                    }
-                }
-            } else if (isContext) {
-                items(data.bigrams.entries) { entry ->
-                    DictionaryRow(
-                        "${entry.previousWord} → ${entry.nextWord}", null,
-                        "${formatRows(entry.frequency)} 次", "删除上下文搭配",
-                    ) { onDeleteBigram(entry) }
-                }
-            } else if (words != null && layer != null) {
-                items(words.entries) { entry ->
-                    DictionaryRow(
-                        entry.text, entry.code,
-                        "${layer.frequencyHeader} ${entry.frequency?.let(::formatRows) ?: "—"}",
-                        "删除词条", probation = entry.probation,
-                    ) { onDeleteUserEntry(layer, entry) }
-                }
-            } else {
-                items(data.overrides.entries) { entry ->
-                    DictionaryRow(entry.text, entry.code, entry.kind.label, "取消${entry.kind.label}") {
-                        onDeleteUserOverride(entry)
-                    }
-                }
-            }
+            dictionaryItems(
+                category = category,
+                data = data,
+                filter = filter,
+                page = page,
+                onClearSearch = { if (filter != null) changeFilter(filter.copy(search = "", page = 0)) },
+                onDeleteBigram = onDeleteBigram,
+                onDeleteUserEntry = onDeleteUserEntry,
+                onDeleteUserOverride = onDeleteUserOverride,
+            )
             if (page.pageCount > 1) {
                 item("pagination") {
                     DictionaryPagination(page) { next ->
@@ -320,7 +359,6 @@ private fun DictionaryRow(
     text: String, code: String?, detail: String, action: String,
     probation: Boolean = false, onAction: () -> Unit,
 ) {
-    var expanded by remember(text, code, action) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -337,18 +375,7 @@ private fun DictionaryRow(
                 Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Box {
-            IconButton(onClick = { expanded = true }) { Icon(Icons.Default.MoreVert, "$text 的操作") }
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                DropdownMenuItem(
-                    text = { Text(action, color = MaterialTheme.colorScheme.error) },
-                    onClick = {
-                        expanded = false
-                        onAction()
-                    },
-                )
-            }
-        }
+        FileActions("$text 的操作", action, onAction, rememberKey = Triple(text, code, action))
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }

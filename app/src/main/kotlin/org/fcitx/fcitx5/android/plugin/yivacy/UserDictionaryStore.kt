@@ -126,50 +126,33 @@ internal class UserDictionaryStore(private val context: Context) {
         )
 
     fun deleteUserEntry(layer: UserDictionaryLayer, code: String, text: String): Notice =
-        mutateUserDb("删除词条失败") { workDb ->
-            requireOkJson(
-                YivacyDictCompiler.userDictDeleteEntry(workDb, layer.wireId, code, text),
-                "删除词条失败",
-            )
-            "词条已删除"
+        mutateUserDbChecked("删除词条失败", "词条已删除") { workDb ->
+            YivacyDictCompiler.userDictDeleteEntry(workDb, layer.wireId, code, text)
         }
 
     fun deleteBigram(entry: ContextBigram): Notice =
-        mutateUserDb("删除上下文搭配失败") { workDb ->
-            requireOkJson(
-                YivacyDictCompiler.userDictDeleteEntry(
-                    workDb, UserDictionaryClearScope.Context.wireId, entry.previousWord, entry.nextWord,
-                ),
-                "删除上下文搭配失败",
+        mutateUserDbChecked("删除上下文搭配失败", "上下文搭配已删除") { workDb ->
+            YivacyDictCompiler.userDictDeleteEntry(
+                workDb, UserDictionaryClearScope.Context.wireId, entry.previousWord, entry.nextWord,
             )
-            "上下文搭配已删除"
         }
 
     fun clearUserDictionary(scope: UserDictionaryClearScope): Notice =
-        mutateUserDb("清空用户词典失败") { workDb ->
-            requireOkJson(
-                YivacyDictCompiler.userDictClear(workDb, scope.wireId),
-                "清空用户词典失败",
-            )
-            if (scope == UserDictionaryClearScope.Context) "上下文搭配已清空" else "用户词典已清空"
+        mutateUserDbChecked(
+            "清空用户词典失败",
+            if (scope == UserDictionaryClearScope.Context) "上下文搭配已清空" else "用户词典已清空",
+        ) { workDb ->
+            YivacyDictCompiler.userDictClear(workDb, scope.wireId)
         }
 
     fun deleteUserOverride(code: String, text: String): Notice =
-        mutateUserDb("删除候选屏蔽或置顶失败") { workDb ->
-            requireOkJson(
-                YivacyDictCompiler.userOverrideClear(workDb, code, text),
-                "删除候选屏蔽或置顶失败",
-            )
-            "已取消「$text」的屏蔽或置顶"
+        mutateUserDbChecked("删除候选屏蔽或置顶失败", "已取消「$text」的屏蔽或置顶") { workDb ->
+            YivacyDictCompiler.userOverrideClear(workDb, code, text)
         }
 
     fun clearUserOverrides(): Notice =
-        mutateUserDb("清空候选屏蔽与置顶失败") { workDb ->
-            requireOkJson(
-                YivacyDictCompiler.userOverrideClearAll(workDb),
-                "清空候选屏蔽与置顶失败",
-            )
-            "候选屏蔽与置顶已清空"
+        mutateUserDbChecked("清空候选屏蔽与置顶失败", "候选屏蔽与置顶已清空") { workDb ->
+            YivacyDictCompiler.userOverrideClearAll(workDb)
         }
 
     fun exportUserData(target: Uri): Notice {
@@ -227,6 +210,15 @@ internal class UserDictionaryStore(private val context: Context) {
         } finally {
             directory.deleteRecursively()
         }
+    }
+
+    private fun mutateUserDbChecked(
+        failureTitle: String,
+        successMessage: String,
+        call: (workDb: File) -> String?,
+    ): Notice = mutateUserDb(failureTitle) { workDb ->
+        requireOkJson(call(workDb), failureTitle)
+        successMessage
     }
 
     private fun mutateUserDb(failureTitle: String, action: (workDb: File) -> String): Notice =

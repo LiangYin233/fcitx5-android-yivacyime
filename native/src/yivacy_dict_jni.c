@@ -32,6 +32,7 @@ extern void yivacy_dict_string_free(char *ptr);
 
 typedef char *(*one_str_fn)(const char *);
 typedef char *(*two_str_fn)(const char *, const char *);
+typedef char *(*three_str_fn)(const char *, const char *, const char *);
 
 static jbyteArray own_json_to_jbyte_array(JNIEnv *env, char *outJson) {
     if (!outJson) {
@@ -135,6 +136,25 @@ static jbyteArray call_two_str_json(JNIEnv *env, jstring arg1, jstring arg2, two
     return own_json_to_jbyte_array(env, outJson);
 }
 
+static jbyteArray call_three_str_json(
+    JNIEnv *env,
+    jstring arg1,
+    jstring arg2,
+    jstring arg3,
+    three_str_fn fn) {
+    if (!arg1 || !arg2 || !arg3) {
+        return NULL;
+    }
+    char *c1 = copy_utf8(env, arg1);
+    char *c2 = c1 ? copy_utf8(env, arg2) : NULL;
+    char *c3 = c2 ? copy_utf8(env, arg3) : NULL;
+    char *outJson = c3 ? fn(c1, c2, c3) : NULL;
+    free(c1);
+    free(c2);
+    free(c3);
+    return own_json_to_jbyte_array(env, outJson);
+}
+
 JNIEXPORT jbyteArray JNICALL
 Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeCompileDirectory(
     JNIEnv *env,
@@ -143,17 +163,8 @@ Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeCompileDire
     jstring outBinPath,
     jstring outManifestPath) {
     (void)clazz;
-    if (!srcDir || !outBinPath || !outManifestPath) {
-        return NULL;
-    }
-    char *cSrc = copy_utf8(env, srcDir);
-    char *cBin = cSrc ? copy_utf8(env, outBinPath) : NULL;
-    char *cManifest = cBin ? copy_utf8(env, outManifestPath) : NULL;
-    char *outJson = cManifest ? yivacy_compile_dictionary_dir(cSrc, cBin, cManifest) : NULL;
-    free(cSrc);
-    free(cBin);
-    free(cManifest);
-    return own_json_to_jbyte_array(env, outJson);
+    return call_three_str_json(
+        env, srcDir, outBinPath, outManifestPath, yivacy_compile_dictionary_dir);
 }
 
 JNIEXPORT jlong JNICALL
@@ -261,17 +272,7 @@ Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeUserOverrid
     jstring code,
     jstring text) {
     (void)clazz;
-    if (!dbPath || !code || !text) {
-        return NULL;
-    }
-    char *cDb = copy_utf8(env, dbPath);
-    char *cCode = cDb ? copy_utf8(env, code) : NULL;
-    char *cText = cCode ? copy_utf8(env, text) : NULL;
-    char *outJson = cText ? yivacy_user_override_clear(cDb, cCode, cText) : NULL;
-    free(cDb);
-    free(cCode);
-    free(cText);
-    return own_json_to_jbyte_array(env, outJson);
+    return call_three_str_json(env, dbPath, code, text, yivacy_user_override_clear);
 }
 
 JNIEXPORT jbyteArray JNICALL

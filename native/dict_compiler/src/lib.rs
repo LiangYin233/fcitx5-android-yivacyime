@@ -367,6 +367,22 @@ struct DictionaryQuery {
     page_size: u8,
 }
 
+fn read_filtered_page(
+    requested_page: u64,
+    page_size: u8,
+    search: &str,
+    mut read: impl FnMut(u64, u8, String) -> Result<(u64, Value), Value>,
+) -> Result<(u64, Value), Value> {
+    let search = search.trim();
+    let (mut total, page) = read_clamped_page(requested_page, page_size, |offset| {
+        read(offset, page_size, search.to_owned())
+    })?;
+    if !search.is_empty() {
+        total = read(0, 0, String::new())?.0;
+    }
+    Ok((total, page))
+}
+
 fn user_dictionary_state_impl(db_path: &Path, query: DictionaryQuery) -> Result<Value, Value> {
     let page_size = query.page_size;
     if page_size == 0 {
@@ -388,20 +404,12 @@ fn user_dictionary_state_impl(db_path: &Path, query: DictionaryQuery) -> Result<
 
     let store = open_user_store(db_path)?;
     let read_layer = |layer, filter: PageQuery| -> Result<_, Value> {
-        let search = filter.search.trim();
-        let (mut count, page) = read_clamped_page(filter.page, page_size, |offset| {
+        read_filtered_page(filter.page, page_size, &filter.search, |offset, limit, search| {
             let page = store
-                .dictionary_page(layer, offset, page_size, filter.sort, search.to_owned())
+                .dictionary_page(layer, offset, limit, filter.sort, search)
                 .map_err(|err| error_json(format!("读取用户词典分页失败（{:?}）", err.code())))?;
             Ok((page.total_count, json!(page.entries)))
-        })?;
-        if !search.is_empty() {
-            count = store
-                .dictionary_page(layer, 0, 0, filter.sort, String::new())
-                .map_err(|err| error_json(format!("读取词条计数失败（{:?}）", err.code())))?
-                .total_count;
-        }
-        Ok((count, page))
+        })
     };
     let (permanent_count, permanent) = read_layer(UserDictionaryLayer::Permanent, query.permanent)?;
     let (frequency_count, frequency) = read_layer(UserDictionaryLayer::Frequency, query.frequency)?;
@@ -412,21 +420,18 @@ fn user_dictionary_state_impl(db_path: &Path, query: DictionaryQuery) -> Result<
         Ok((page.total_count, json!(page.entries)))
     })?;
 
-    let search = query.bigrams.search.trim();
     let sort = query.bigrams.sort;
-    let (mut bigram_count, bigrams) = read_clamped_page(query.bigrams.page, page_size, |offset| {
-        let page = store
-            .bigram_page(offset, page_size, sort, search.to_owned())
-            .map_err(|err| error_json(format!("读取上下文记录失败（{:?}）", err.code())))?;
-        Ok((page.total_count, json!(page.entries)))
-    })?;
-
-    if !search.is_empty() {
-        bigram_count = store
-            .bigram_page(0, 0, sort, String::new())
-            .map_err(|err| error_json(format!("读取上下文计数失败（{:?}）", err.code())))?
-            .total_count;
-    }
+    let (bigram_count, bigrams) = read_filtered_page(
+        query.bigrams.page,
+        page_size,
+        &query.bigrams.search,
+        |offset, limit, search| {
+            let page = store
+                .bigram_page(offset, limit, sort, search)
+                .map_err(|err| error_json(format!("读取上下文记录失败（{:?}）", err.code())))?;
+            Ok((page.total_count, json!(page.entries)))
+        },
+    )?;
     Ok(json!({
         "ok": true,
         "permanent_count": permanent_count,
@@ -660,21 +665,12 @@ pub unsafe extern "C" fn yivacy_user_dict_merge_json(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn unique_temp_dir(label: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir().join(format!("yivacy-dict-compiler-{label}-{nanos}"))
-    }
 
     #[test]
     fn compiles_multiple_dicts_and_validates_bin() {
-        let root = unique_temp_dir("merge");
-        let src_dir = root.join("dicts");
-        let out_dir = root.join("build");
+        let root = tempfile::tempdir().unwrap();
+        let src_dir = root.path().join("dicts");
+        let out_dir = root.path().join("build");
         fs::create_dir_all(&src_dir).unwrap();
 
         fs::write(
@@ -740,8 +736,6 @@ mod tests {
             2
         );
         assert_eq!(rows, 0);
-
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -779,9 +773,8 @@ mod tests {
 
     #[test]
     fn rejects_corrupt_dictionary_bin() {
-        let root = unique_temp_dir("corrupt");
-        fs::create_dir_all(&root).unwrap();
-        let bad_bin = root.join("bad.bin");
+        let root = tempfile::tempdir().unwrap();
+        let bad_bin = root.path().join("bad.bin");
         fs::write(&bad_bin, b"not a valid yivacy dictionary image").unwrap();
 
         let c_bin = CString::new(bad_bin.to_str().unwrap()).unwrap();
@@ -789,15 +782,13 @@ mod tests {
         let vcode = unsafe { yivacy_validate_dictionary_bin(c_bin.as_ptr(), &mut rows) };
         assert_ne!(vcode, 0);
         assert_eq!(rows, 0);
-
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn ffi_writes_compact_manifest_and_handles_four_byte_utf8() {
-        let root = unique_temp_dir("ffi-utf8");
-        let src_dir = root.join("dicts");
-        let out_dir = root.join("build");
+        let root = tempfile::tempdir().unwrap();
+        let src_dir = root.path().join("dicts");
+        let out_dir = root.path().join("build");
         fs::create_dir_all(&src_dir).unwrap();
 
         // Duplicate entries trigger warnings; 4-byte UTF-8 emoji/CJK verifies raw UTF-8 JSON handling.
@@ -837,8 +828,6 @@ mod tests {
             .as_str()
             .is_some_and(|s| !s.is_empty()));
         assert_eq!(manifest_json["files"].as_array().map(Vec::len), Some(1));
-
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -879,8 +868,8 @@ mod tests {
 
     #[test]
     fn user_dictionary_json_page_export_merge_and_wal_copy() {
-        let root = unique_temp_dir("user-dict");
-        let db_path = root.join("user").join("user.db");
+        let root = tempfile::tempdir().unwrap();
+        let db_path = root.path().join("user").join("user.db");
         let backup = json!({
             "entries": [
                 {"layer": "permanent", "code": "zizaoci", "text": "自造词",
@@ -893,8 +882,7 @@ mod tests {
                 {"previous_word":"天气", "next_word":"很好", "frequency":2, "effective_frequency":2}
             ]
         });
-        let input = root.join("input.json");
-        fs::create_dir_all(&root).unwrap();
+        let input = root.path().join("input.json");
         fs::write(&input, backup.to_string()).unwrap();
         user_dict_merge_json_impl(&db_path, &input).unwrap();
 
@@ -992,7 +980,7 @@ mod tests {
         assert_eq!(unmatched["total_count"], 0);
         assert_eq!(unmatched["entries"].as_array().map(Vec::len), Some(0));
 
-        let backup_json = root.join("backup.json");
+        let backup_json = root.path().join("backup.json");
         assert_eq!(
             user_dict_export_json_impl(&db_path, &backup_json).unwrap()["ok"],
             true
@@ -1065,13 +1053,13 @@ mod tests {
         );
 
         // Verify WAL-mode live copy (user.db + user.db-wal without -shm) is readable.
-        let live_db = root.join("live").join("user.db");
+        let live_db = root.path().join("live").join("user.db");
         {
             let store = LearningStore::open(&live_db).unwrap();
             store.merge_json(&fs::read(&backup_json).unwrap()).unwrap();
             store.flush().unwrap();
 
-            let copied_dir = root.join("copied");
+            let copied_dir = root.path().join("copied");
             fs::create_dir_all(&copied_dir).unwrap();
             let copied_db = copied_dir.join("user.db");
             fs::copy(&live_db, &copied_db).unwrap();
@@ -1082,7 +1070,5 @@ mod tests {
             let copied_counts = state(&copied_db).unwrap();
             assert_eq!(copied_counts["permanent_count"], 1);
         }
-
-        let _ = fs::remove_dir_all(&root);
     }
 }
