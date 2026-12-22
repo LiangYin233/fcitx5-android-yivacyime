@@ -7,7 +7,7 @@ fn main() {
         println!("cargo:rustc-env=YIVACY_ENGINE_VERSION={version}");
         return;
     }
-    let manifest_path = Path::new("../../third_party/yivacy-ime/engine/Cargo.toml");
+    let manifest_path = Path::new("../../yivacy-ime/engine/Cargo.toml");
     println!("cargo:rerun-if-changed={}", manifest_path.display());
     let version = fs::read_to_string(manifest_path)
         .ok()

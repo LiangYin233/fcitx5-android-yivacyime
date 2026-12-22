@@ -82,7 +82,7 @@ jobs:
         env:
           ORT_DYLIB_PATH: ${{ steps.host-onnxruntime.outputs.library }}
         run: |
-          cargo +1.96.0 test --manifest-path third_party/yivacy-ime/engine/Cargo.toml -p yivacy-ffi
+          cargo +1.96.0 test --manifest-path yivacy-ime/engine/Cargo.toml -p yivacy-ffi
           cargo +1.96.0 test --manifest-path native/dict_compiler/Cargo.toml
 
       - name: Prepare smoke dictionary.bin for host C++ tests

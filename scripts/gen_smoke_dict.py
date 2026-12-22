@@ -17,7 +17,7 @@ def main() -> int:
 
     root = pathlib.Path(__file__).resolve().parent.parent
     yivacy_dict_dir = (
-        root / "third_party" / "yivacy-ime" / "engine" / "crates" / "dict"
+        root / "yivacy-ime" / "engine" / "crates" / "dict"
     ).resolve()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     out_abs = args.output.resolve()

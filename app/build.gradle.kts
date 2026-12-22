@@ -41,8 +41,8 @@ android {
         applicationId = "org.fcitx.fcitx5.android.plugin.yivacy"
         minSdk = if (enableReranker) 24 else 23
         targetSdk = 36
-        versionCode = 37
-        versionName = "0.17.7"
+        versionCode = 38
+        versionName = "0.17.8"
 
         @Suppress("UnstableApiUsage")
         externalNativeBuild {
@@ -241,7 +241,7 @@ val generateYivacyAssets by tasks.registering(GenerateYivacyAssets::class) {
         )
     })
     if (enableReranker) {
-        val modelDir = rootProject.layout.projectDirectory.dir("third_party/yivacy-ime/assets/reranker")
+        val modelDir = rootProject.layout.projectDirectory.dir("yivacy-ime/assets/reranker")
         rerankerAssets.from(
             modelDir.file("yivacyime_lm_v6.int8.onnx"),
             modelDir.file("tokenizer.json"),

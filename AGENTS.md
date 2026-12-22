@@ -20,7 +20,7 @@ Unless explicitly requested, do not add compatibility layers, legacy or migratio
 
 ### Submodule and native boundaries
 
-- `third_party/yivacy-ime` is a pinned upstream Git submodule (`ENGINE` + `yivacy-ffi` C ABI `v2`). Do not edit files inside `third_party/yivacy-ime` from this repository; update the submodule pointer only when explicitly requested.
+- `yivacy-ime` is a pinned upstream Git submodule (`ENGINE` + `yivacy-ffi` C ABI `v2`). Do not edit files inside `yivacy-ime` from this repository; update the submodule pointer only when explicitly requested.
 - Keep plugin-specific code under `native/` (C++20 addon `libyivacy.so`, pure-C JNI bridge `libyivacy_dict_jni.so`, and standalone Rust crate `native/dict_compiler`) and `app/` (Android plugin module; Kotlin + Jetpack Compose UI).
 - Keep `libyivacy_dict_jni.so` pure C (`LINKER_LANGUAGE C`) with no dependency on `libc++_shared.so` or `libFcitx5*`.
 - `libyivacy.so` links `Fcitx5::Core` dynamically and relies on the host `fcitx5-android` app to provide `libFcitx5Core.so`, `libFcitx5Config.so`, `libFcitx5Utils.so`, and `libc++_shared.so`; keep those excluded in `app/build.gradle.kts` (`packaging.jniLibs.excludes`).
@@ -65,11 +65,11 @@ The plugin semantic version (`x.x.x`) is independent from the pinned upstream Yi
 | Group | Scope | Canonical version | Synchronized files |
 | --- | --- | --- | --- |
 | PLUGIN | `app/`, `native/`, `native/dict_compiler` | `app/build.gradle.kts` (`versionName`, `versionCode`) | `native/CMakeLists.txt` (`VERSION`), `native/dict_compiler/Cargo.toml` (`package.version`), `app/src/main/assets/usr/share/fcitx5/addon/yivacy.conf` (`Version`) |
-| ENGINE | `third_party/yivacy-ime` submodule | Pinned commit, passed as `YIVACY_BUILD_VERSION` by `scripts/build_rust_ffi.py` | Exposed at runtime via `yivacy_ffi_engine_version()`; updated only via submodule bumps |
+| ENGINE | `yivacy-ime` submodule | Pinned commit, passed as `YIVACY_BUILD_VERSION` by `scripts/build_rust_ffi.py` | Exposed at runtime via `yivacy_ffi_engine_version()`; updated only via submodule bumps |
 
 Keep `app/src/main/res/xml/plugin.xml` `<apiVersion>` (`0.1`) aligned with `fcitx5-android`'s plugin API rather than the plugin release version.
 
-Native Rust builds use Rust toolchain `1.96.0` (`scripts/build_rust_ffi.py` and `.github/workflows/build.yml`). `native/dict_compiler` has its own standalone Cargo workspace (`[workspace]` in `native/dict_compiler/Cargo.toml`, target dir `native/dict_compiler/target/`), while upstream `yivacy-ffi` builds from `third_party/yivacy-ime/engine/Cargo.toml` (target dir `third_party/yivacy-ime/engine/target/`), and both stage static libraries into `build/rust-ffi/<abi>/` (or `build/rust-ffi/host/`).
+Native Rust builds use Rust toolchain `1.96.0` (`scripts/build_rust_ffi.py` and `.github/workflows/build.yml`). `native/dict_compiler` has its own standalone Cargo workspace (`[workspace]` in `native/dict_compiler/Cargo.toml`, target dir `native/dict_compiler/target/`), while upstream `yivacy-ffi` builds from `yivacy-ime/engine/Cargo.toml` (target dir `yivacy-ime/engine/target/`), and both stage static libraries into `build/rust-ffi/<abi>/` (or `build/rust-ffi/host/`).
 
 ### Version increments & build variants
 
@@ -86,7 +86,7 @@ Build variants must pair with matching `fcitx5-android` host builds:
 - **Prepare dependencies** (once per checkout or when `.deps/` is missing): `python3 scripts/prepare_fcitx5_deps.py` (fetches pinned `fcitx5` commit and `fcitx5-android/prebuilt` `libuv` + `libintl-lite`).
 - **Rust unit tests**:
   - `cargo +1.96.0 test --manifest-path native/dict_compiler/Cargo.toml`
-  - `cargo +1.96.0 test --manifest-path third_party/yivacy-ime/engine/Cargo.toml -p yivacy-ffi`
+  - `cargo +1.96.0 test --manifest-path yivacy-ime/engine/Cargo.toml -p yivacy-ffi`
 - **Host C++ core tests** (run when changing `native/src/yivacy_session_core.*`, `native/tests/`, or FFI integration):
   - `python3 scripts/gen_smoke_dict.py build/ci/dictionary.bin`
   - `python3 scripts/build_rust_ffi.py --host-only --features-mode full`
@@ -96,8 +96,8 @@ Build variants must pair with matching `fcitx5-android` host builds:
 
 Before committing changes that touch shipped code or packaged runtime inputs (`native/`, `app/`, Gradle/CMake config, `scripts/`, or submodule pin), rebuild and verify the plugin APK (skip for read-only, doc-only, or test-only tasks unless explicitly requested):
 
-1. Cross-compile Rust staticlibs when `native/dict_compiler`, `third_party/yivacy-ime`, or `build/rust-ffi/` outputs changed or are missing: `python3 scripts/build_rust_ffi.py --abis arm64-v8a --features-mode full`
-2. Assemble APKs: `./gradlew :app:assembleDebug :app:assembleRelease` (`.\gradlew.bat` on Windows). Gradle automatically runs `stageYivacyAssets` (staging `reranker/` assets from `third_party/yivacy-ime/assets/reranker/` when `yivacy.enableReranker=true`) and `generateDataDescriptor` (regenerating gitignored `app/src/main/assets/descriptor.json`).
+1. Cross-compile Rust staticlibs when `native/dict_compiler`, `yivacy-ime`, or `build/rust-ffi/` outputs changed or are missing: `python3 scripts/build_rust_ffi.py --abis arm64-v8a --features-mode full`
+2. Assemble APKs: `./gradlew :app:assembleDebug :app:assembleRelease` (`.\gradlew.bat` on Windows). Gradle automatically runs `stageYivacyAssets` (staging `reranker/` assets from `yivacy-ime/assets/reranker/` when `yivacy.enableReranker=true`) and `generateDataDescriptor` (regenerating gitignored `app/src/main/assets/descriptor.json`).
 3. Verify built APKs: `python3 scripts/verify_apk.py <apk_path> --abi <abi> --expect-reranker --ndk <ndk_path>` (checks required `.so` files, exclusion of `libc++_shared.so`/`libFcitx5*`, absence of built-in `dictionary.bin`, `descriptor.json` SHA-256 digests, exported addon/JNI/ORT symbols, and 16 KB ELF alignment).
 
 Never claim an Android plugin build is complete from Cargo or CMake outputs alone; verify the assembled APK under `app/build/outputs/apk/`.

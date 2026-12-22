@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.18)
 
-project(fcitx5_android_yivacy VERSION 0.17.7 LANGUAGES C CXX)
+project(fcitx5_android_yivacy VERSION 0.17.8 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -11,7 +11,7 @@ option(YIVACY_ENABLE_RERANKER "Enable ONNX neural reranker integration" ON)
 option(YIVACY_ENABLE_LEARNING_STORE "Enable persistent SQLite learning store" ON)
 
 set(YIVACY_FFI_INCLUDE_DIR
-    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/yivacy-ime/engine/ffi/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../yivacy-ime/engine/ffi/include"
 )
 set(YIVACY_FFI_ROOT "" CACHE PATH "Root directory containing <ABI>/libyivacy_ffi.a")
 set(YIVACY_FFI_LIB "" CACHE FILEPATH "Path to libyivacy_ffi static library")

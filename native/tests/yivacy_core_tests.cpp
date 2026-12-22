@@ -49,7 +49,7 @@ std::string findFirstExisting(const char *envVar,
 std::string findDictionaryPath() {
     return findFirstExisting("YIVACY_TEST_DICTIONARY",
                              {
-                                 "third_party/yivacy-ime/build/dictionary.bin",
+                                 "yivacy-ime/build/dictionary.bin",
                                  "../YivacyIME/build/dictionary.bin",
                                  "../../YivacyIME/build/dictionary.bin",
                              });
@@ -67,7 +67,7 @@ std::string findHostOrtDylib() {
 
 std::string findRerankerDir() {
     const std::filesystem::path candidates[] = {
-        "third_party/yivacy-ime/assets/reranker",
+        "yivacy-ime/assets/reranker",
         "../YivacyIME/assets/reranker",
         "../../YivacyIME/assets/reranker",
     };
