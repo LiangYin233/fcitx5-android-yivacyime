@@ -91,7 +91,7 @@ fn read_bounded_bytes(path: &Path) -> Result<Vec<u8>, Value> {
 
 fn open_user_store(db_path: &Path) -> Result<LearningStore, Value> {
     LearningStore::open(db_path)
-        .map_err(|err| error_json(format!("打开用户词典数据库失败（错误码 {:?}）", err.code())))
+        .map_err(|err| error_json(format!("打开用户词典数据库失败（{err}）")))
 }
 
 fn run_json_op<F>(panic_msg: &str, op: F) -> *mut c_char
@@ -134,8 +134,7 @@ fn load_image_file(path: &Path) -> Result<MemoryDictionary, String> {
     // SAFETY: Caller keeps `path` stable for the lifetime of the returned dictionary.
     let mapping = unsafe { memmap2::MmapOptions::new().map(&file) }
         .map_err(|err| format!("映射文件失败: {err}"))?;
-    MemoryDictionary::from_shared(Arc::new(mapping))
-        .map_err(|err| format!("错误码 {:?}", err.code()))
+    MemoryDictionary::from_shared(Arc::new(mapping)).map_err(|err| err.to_string())
 }
 
 struct LoadedDictSource {
@@ -194,7 +193,7 @@ fn compile_directory(src_dir: &Path, out_bin: &Path, out_manifest: &Path) -> Res
         max_errors: 10,
     };
     let report = build_sources_to_bytes(inputs, options)
-        .map_err(|err| error_json(format!("词库编译失败（错误码 {:?}）", err.code())))?;
+        .map_err(|err| error_json(format!("词库编译失败（{err}）")))?;
 
     if report.error_count != 0 {
         let errors: Vec<_> = report
@@ -293,8 +292,7 @@ pub unsafe extern "C" fn yivacy_validate_dictionary_bin(
         };
         match run_with_large_stack("yivacy-dict-val", move || {
             load_image_file(&path).and_then(|dict| {
-                dict.validate()
-                    .map_err(|err| format!("错误码 {:?}", err.code()))?;
+                dict.validate().map_err(|err| err.to_string())?;
                 Ok(dict.candidate_count() as u64)
             })
         }) {
@@ -404,19 +402,24 @@ fn user_dictionary_state_impl(db_path: &Path, query: DictionaryQuery) -> Result<
 
     let store = open_user_store(db_path)?;
     let read_layer = |layer, filter: PageQuery| -> Result<_, Value> {
-        read_filtered_page(filter.page, page_size, &filter.search, |offset, limit, search| {
-            let page = store
-                .dictionary_page(layer, offset, limit, filter.sort, search)
-                .map_err(|err| error_json(format!("读取用户词典分页失败（{:?}）", err.code())))?;
-            Ok((page.total_count, json!(page.entries)))
-        })
+        read_filtered_page(
+            filter.page,
+            page_size,
+            &filter.search,
+            |offset, limit, search| {
+                let page = store
+                    .dictionary_page(layer, offset, limit, filter.sort, search)
+                    .map_err(|err| error_json(format!("读取用户词典分页失败（{err}）")))?;
+                Ok((page.total_count, json!(page.entries)))
+            },
+        )
     };
     let (permanent_count, permanent) = read_layer(UserDictionaryLayer::Permanent, query.permanent)?;
     let (frequency_count, frequency) = read_layer(UserDictionaryLayer::Frequency, query.frequency)?;
     let (_, overrides) = read_clamped_page(query.override_page, page_size, |offset| {
         let page = store
             .override_page(offset, page_size)
-            .map_err(|err| error_json(format!("读取候选覆盖分页失败（{:?}）", err.code())))?;
+            .map_err(|err| error_json(format!("读取候选覆盖分页失败（{err}）")))?;
         Ok((page.total_count, json!(page.entries)))
     })?;
 
@@ -428,7 +431,7 @@ fn user_dictionary_state_impl(db_path: &Path, query: DictionaryQuery) -> Result<
         |offset, limit, search| {
             let page = store
                 .bigram_page(offset, limit, sort, search)
-                .map_err(|err| error_json(format!("读取上下文记录失败（{:?}）", err.code())))?;
+                .map_err(|err| error_json(format!("读取上下文记录失败（{err}）")))?;
             Ok((page.total_count, json!(page.entries)))
         },
     )?;
@@ -455,7 +458,7 @@ fn update_existing_store<T>(
     update(&store)?;
     store
         .flush()
-        .map_err(|err| error_json(format!("保存用户词典失败（{:?}）", err.code())))?;
+        .map_err(|err| error_json(format!("保存用户词典失败（{err}）")))?;
     Ok(json!({"ok": true}))
 }
 
@@ -468,7 +471,7 @@ fn user_dict_delete_impl(
     update_existing_store(db_path, |store| {
         store
             .delete_dictionary_entry(layer, code, text)
-            .map_err(|err| error_json(format!("删除词条失败（{:?}）", err.code())))
+            .map_err(|err| error_json(format!("删除词条失败（{err}）")))
     })
 }
 
@@ -476,7 +479,7 @@ fn delete_bigram(db_path: &Path, previous: String, next: String) -> Result<Value
     update_existing_store(db_path, |store| {
         store
             .delete_bigram(previous, next)
-            .map_err(|err| error_json(format!("删除上下文搭配失败（{:?}）", err.code())))
+            .map_err(|err| error_json(format!("删除上下文搭配失败（{err}）")))
     })
 }
 
@@ -484,7 +487,7 @@ fn user_dict_clear_impl(db_path: &Path, scope: UserDictionaryClearScope) -> Resu
     update_existing_store(db_path, |store| {
         store
             .clear_dictionary(scope)
-            .map_err(|err| error_json(format!("清空用户词典失败（{:?}）", err.code())))
+            .map_err(|err| error_json(format!("清空用户词典失败（{err}）")))
     })
 }
 
@@ -492,7 +495,7 @@ fn user_override_clear_impl(db_path: &Path, code: String, text: String) -> Resul
     update_existing_store(db_path, |store| {
         store
             .clear_override(code, text)
-            .map_err(|err| error_json(format!("删除候选覆盖失败（{:?}）", err.code())))
+            .map_err(|err| error_json(format!("删除候选覆盖失败（{err}）")))
     })
 }
 
@@ -500,7 +503,7 @@ fn user_override_clear_all_impl(db_path: &Path) -> Result<Value, Value> {
     update_existing_store(db_path, |store| {
         store
             .clear_all_overrides()
-            .map_err(|err| error_json(format!("清空候选覆盖失败（{:?}）", err.code())))
+            .map_err(|err| error_json(format!("清空候选覆盖失败（{err}）")))
     })
 }
 
@@ -509,7 +512,7 @@ fn user_dict_export_json_impl(db_path: &Path, out_json_path: &Path) -> Result<Va
         let store = open_user_store(db_path)?;
         store
             .export_json()
-            .map_err(|err| error_json(format!("导出用户数据失败（{:?}）", err.code())))?
+            .map_err(|err| error_json(format!("导出用户数据失败（{err}）")))?
     } else {
         br#"{"entries":[],"context_bigrams":[],"overrides":[]}"#.to_vec()
     };
@@ -522,13 +525,12 @@ fn user_dict_merge_json_impl(db_path: &Path, json_path: &Path) -> Result<Value, 
     let store = open_user_store(db_path)?;
     let report = store.merge_json(&bytes).map_err(|err| {
         error_json(format!(
-            "导入用户数据备份失败（请确认 JSON 格式有效，错误码 {:?}）",
-            err.code()
+            "导入用户数据备份失败（请确认 JSON 格式有效，{err}）"
         ))
     })?;
     store
         .flush()
-        .map_err(|err| error_json(format!("保存用户词典失败（{:?}）", err.code())))?;
+        .map_err(|err| error_json(format!("保存用户词典失败（{err}）")))?;
     Ok(json!({"ok": true, "report": report}))
 }
 
@@ -680,7 +682,7 @@ mod tests {
         .unwrap();
         fs::write(
             src_dir.join("extra.dict.yaml"),
-            "---\nname: extra\ncolumns:\n  - text\n  - code\n  - weight\n...\n顯著\txian zhu\t90\n你好\tni hao\t200\n",
+            "---\nname: 0012\ncolumns: [text, code, weight, comment]\n...\n顯著\txian zhu\t90\t明显\n你好\tni hao\t200\t问候\n",
         )
         .unwrap();
 
@@ -700,15 +702,11 @@ mod tests {
         assert_eq!(rows, 3);
 
         // The Android compiler must simplify 顯 while retaining 著 in the final image.
-        assert_eq!(
-            load_image_file(&bin_path)
-                .unwrap()
-                .lookup("xianzhu", 1)
-                .next()
-                .unwrap()
-                .text(),
-            "显著"
-        );
+        let image = load_image_file(&bin_path).unwrap();
+        let entry = image.lookup("xianzhu", 1).next().unwrap();
+        assert_eq!(entry.text(), "显著");
+        assert_eq!(entry.annotation(), Some("明显"));
+        drop(image);
 
         let original_image = fs::read(&bin_path).unwrap();
         let original_manifest = fs::read(&manifest_path).unwrap();
@@ -722,6 +720,12 @@ mod tests {
         assert_eq!(diagnostics[0]["file"], "invalid.dict.yaml");
         assert_eq!(fs::read(&bin_path).unwrap(), original_image);
         assert_eq!(fs::read(&manifest_path).unwrap(), original_manifest);
+
+        let mut bad_magic = original_image.clone();
+        bad_magic[0] ^= 0xff;
+        fs::write(&bin_path, bad_magic).unwrap();
+        let error = load_image_file(&bin_path).err().expect("invalid magic");
+        assert!(error.contains("dict.bad_magic"), "{error}");
 
         let mut corrupt_image = original_image;
         let text_offset = corrupt_image
