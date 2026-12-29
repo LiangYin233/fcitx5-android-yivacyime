@@ -395,10 +395,15 @@ int testFuzzyAndOpenCCAndExtensions(const std::string &dictPath) {
                 yivacy_snapshot_view(snap.get())->candidate_count > 0);
         REQUIRE(yivacy_session_reset(session.get(), nullptr) == YIVACY_OK);
 
-        // uu extension mode: uuszyibai -> 壹佰
-        REQUIRE(yivacy_session_edit_insert_text(session.get(), "uuszyibai", nullptr) == YIVACY_OK);
+        // uu extension mode: uusz100 -> 壹佰, uusz-12.5 -> 负壹拾贰点伍
+        REQUIRE(yivacy_session_edit_insert_text(session.get(), "uusz100", nullptr) == YIVACY_OK);
         snap = refreshSync(session.get());
         REQUIRE(snapshotHasCandidateText(snap.get(), "壹佰"));
+        REQUIRE(yivacy_session_reset(session.get(), nullptr) == YIVACY_OK);
+
+        REQUIRE(yivacy_session_edit_insert_text(session.get(), "uusz-12.5", nullptr) == YIVACY_OK);
+        snap = refreshSync(session.get());
+        REQUIRE(snapshotHasCandidateText(snap.get(), "負壹拾貳點伍"));
         REQUIRE(yivacy_session_reset(session.get(), nullptr) == YIVACY_OK);
 
         // uu time mode using thread-safe yivacySystemClock
@@ -943,9 +948,9 @@ int testPreeditCursorDeltaAndMoveCursor(const std::string &dictPath) {
         REQUIRE(yivacy_snapshot_view(clamped.get())->cursor_utf8_bytes == lockedBytes);
     }
 
-    // Extension mode ("uuszyibai"): clicking inside the "uusz" prefix clamps to after it.
+    // Extension mode ("uusz100"): cursor moves freely across the preedit.
     REQUIRE(yivacy_session_reset(session.get(), nullptr) == YIVACY_OK);
-    REQUIRE(yivacy_session_edit_insert_text(session.get(), "uuszyibai", nullptr) == YIVACY_OK);
+    REQUIRE(yivacy_session_edit_insert_text(session.get(), "uusz100", nullptr) == YIVACY_OK);
     {
         YivacySnapshot *extRaw = nullptr;
         REQUIRE(yivacy_session_snapshot(session.get(), &extRaw) == YIVACY_OK);
@@ -953,11 +958,11 @@ int testPreeditCursorDeltaAndMoveCursor(const std::string &dictPath) {
         const auto *extView = yivacy_snapshot_view(extSnap.get());
         const int32_t delta =
             yivacy::computePreeditCursorDelta(extView->preedit, extView->cursor_utf8_bytes, 2);
-        REQUIRE(delta == -7);
+        REQUIRE(delta == -5);
         YivacySnapshot *movedRaw = nullptr;
         REQUIRE(yivacy_session_edit_move_cursor(session.get(), delta, &movedRaw) == YIVACY_OK);
         yivacy::SnapshotPtr moved(movedRaw);
-        REQUIRE(yivacy_snapshot_view(moved.get())->cursor_utf8_bytes == 4);
+        REQUIRE(yivacy_snapshot_view(moved.get())->cursor_utf8_bytes == 2);
     }
 
     return 0;

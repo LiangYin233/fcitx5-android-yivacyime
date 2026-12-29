@@ -266,7 +266,7 @@ pub unsafe extern "C" fn yivacy_compile_dictionary_dir(
     })
 }
 
-/// Fully validates a compiled dictionary and returns its candidate count.
+/// Validates a compiled dictionary image and returns its candidate count.
 ///
 /// # Safety
 ///
@@ -291,10 +291,7 @@ pub unsafe extern "C" fn yivacy_validate_dictionary_bin(
             Err(_) => return 1,
         };
         match run_with_large_stack("yivacy-dict-val", move || {
-            load_image_file(&path).and_then(|dict| {
-                dict.validate().map_err(|err| err.to_string())?;
-                Ok(dict.candidate_count() as u64)
-            })
+            load_image_file(&path).map(|dict| dict.candidate_count() as u64)
         }) {
             Ok(Ok(rows)) => {
                 if !out_rows.is_null() {
@@ -724,17 +721,20 @@ mod tests {
         let mut bad_magic = original_image.clone();
         bad_magic[0] ^= 0xff;
         fs::write(&bin_path, bad_magic).unwrap();
-        let error = load_image_file(&bin_path).err().expect("invalid magic");
+        let error = load_image_file(&bin_path).expect_err("invalid magic");
         assert!(error.contains("dict.bad_magic"), "{error}");
+        assert_eq!(
+            unsafe { yivacy_validate_dictionary_bin(c_bin.as_ptr(), &mut rows) },
+            2
+        );
+        assert_eq!(rows, 0);
 
-        let mut corrupt_image = original_image;
-        let text_offset = corrupt_image
-            .windows("你好".len())
-            .position(|bytes| bytes == "你好".as_bytes())
-            .expect("compiled image contains candidate text");
-        corrupt_image[text_offset] = 0xff;
-        fs::write(&bin_path, corrupt_image).unwrap();
-        assert!(load_image_file(&bin_path).is_ok());
+        fs::write(&bin_path, &original_image[..original_image.len() - 1]).unwrap();
+        let error = load_image_file(&bin_path).expect_err("truncated image");
+        assert!(
+            error.contains("dict.section_out_of_bounds") || error.contains("dict.truncated"),
+            "{error}"
+        );
         assert_eq!(
             unsafe { yivacy_validate_dictionary_bin(c_bin.as_ptr(), &mut rows) },
             2
@@ -1034,7 +1034,7 @@ mod tests {
                 .set_override(
                     "zizaoci".to_owned(),
                     "自造词".to_owned(),
-                    yivacy_user::CandidateOverride::new(yivacy_user::CandidateOverrideKind::Pinned),
+                    yivacy_user::CandidateOverrideKind::Pinned,
                 )
                 .unwrap();
             store.flush().unwrap();

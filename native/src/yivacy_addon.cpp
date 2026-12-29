@@ -66,9 +66,12 @@ bool startsWithExtensionPrefix(const char *preedit) {
            (sv[1] == 'u' || sv[1] == 'U');
 }
 
-bool isComposingInputChar(uint32_t cp) {
+bool isComposingInputChar(uint32_t cp, bool inExtensionMode = false) {
     if ((cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') ||
         (cp >= '0' && cp <= '9')) {
+        return true;
+    }
+    if (inExtensionMode && (cp == '.' || cp == '-')) {
         return true;
     }
     return cp == '\'';
@@ -1442,7 +1445,8 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
         return;
     }
 
-    const bool acceptChar = composing ? isComposingInputChar(cp) : (cp >= 'a' && cp <= 'z');
+    const bool acceptChar =
+        composing ? isComposingInputChar(cp, inExtensionMode) : (cp >= 'a' && cp <= 'z');
     if (!acceptChar) {
         return;
     }
