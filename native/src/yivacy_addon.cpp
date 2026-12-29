@@ -55,13 +55,19 @@ SnapshotPtr captureSessionSnapshot(YivacySession *session) {
     return SnapshotPtr(raw);
 }
 
+std::string formatFfiError(uint32_t code) {
+    std::string out = "code=" + std::to_string(code);
+    if (const auto detail = lastFfiError(); !detail.empty()) {
+        out.append(" (");
+        out.append(detail);
+        out.push_back(')');
+    }
+    return out;
+}
+
 // True when the preedit has entered the engine's `uu` extension namespace,
 // where digits are query input instead of candidate selection keys.
-bool startsWithExtensionPrefix(const char *preedit) {
-    if (!preedit) {
-        return false;
-    }
-    const std::string_view sv(preedit);
+bool startsWithExtensionPrefix(std::string_view sv) {
     return sv.size() >= 2 && (sv[0] == 'u' || sv[0] == 'U') &&
            (sv[1] == 'u' || sv[1] == 'U');
 }
@@ -77,12 +83,16 @@ bool isComposingInputChar(uint32_t cp, bool inExtensionMode = false) {
     return cp == '\'';
 }
 
+SnapshotPtr applySessionOp(YivacySession *session, uint32_t kind, int64_t arg = 0) {
+    YivacySnapshot *raw = nullptr;
+    const YivacySessionOp op{kind, arg, nullptr};
+    return yivacy_session_apply(session, &op, &raw) == YIVACY_OK ? SnapshotPtr(raw) : nullptr;
+}
+
 // Commits the default candidate and clears the preedit, without scheduling an
 // off-thread candidate query: the composition is over.
 void commitComposition(YivacyState *state) {
-    YivacySnapshot *raw = nullptr;
-    if (yivacy_session_commit(state->session(), &raw) == YIVACY_OK && raw) {
-        SnapshotPtr snap(raw);
+    if (auto snap = applySessionOp(state->session(), YIVACY_SESSION_OP_COMMIT)) {
         state->renderSnapshot(yivacy_snapshot_view(snap.get()), true);
     }
 }
@@ -325,6 +335,7 @@ public:
             return;
         }
         uint32_t action = 0;
+        int64_t delta = 0;
         switch (id) {
         case kBlock:
             action = YIVACY_CANDIDATE_ACTION_BLOCK;
@@ -339,15 +350,17 @@ public:
             action = YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY;
             break;
         case kIncreaseCount:
-            addon_->adjustCandidateCount(ic_, word->candidateId(), 1);
-            return;
+            action = YIVACY_CANDIDATE_ACTION_ADJUST_COUNT;
+            delta = 1;
+            break;
         case kDecreaseCount:
-            addon_->adjustCandidateCount(ic_, word->candidateId(), -1);
-            return;
+            action = YIVACY_CANDIDATE_ACTION_ADJUST_COUNT;
+            delta = -1;
+            break;
         default:
             return;
         }
-        addon_->applyCandidateAction(ic_, word->candidateId(), action);
+        addon_->applyCandidateAction(ic_, word->candidateId(), action, delta);
     }
 
 private:
@@ -419,7 +432,7 @@ YivacySession *YivacyState::ensureSession() {
     YivacySession *raw = nullptr;
     const uint32_t rc = yivacy_session_new(addon_->engineHandle(), &raw);
     if (rc != YIVACY_OK || !raw) {
-        FCITX_ERROR() << "yivacy_session_new failed: code=" << rc;
+        FCITX_ERROR() << "yivacy_session_new failed: " << formatFfiError(rc);
         return nullptr;
     }
     session_.reset(raw);
@@ -461,10 +474,7 @@ void YivacyState::resetSession() {
         return;
     }
     yivacy_session_cancel_query(session_.get());
-    YivacySnapshot *rawSnap = nullptr;
-    const uint32_t rc = yivacy_session_reset(session_.get(), &rawSnap);
-    SnapshotPtr snap(rawSnap);
-    if (rc == YIVACY_OK && snap) {
+    if (auto snap = applySessionOp(session_.get(), YIVACY_SESSION_OP_RESET)) {
         renderSnapshot(yivacy_snapshot_view(snap.get()), true);
     } else {
         clearUi();
@@ -474,8 +484,7 @@ void YivacyState::resetSession() {
 void YivacyState::destroySession() {
     surrounding_ = {};
     ++querySeq_;
-    composing_ = false;
-    clearSelection();
+    clearCompositionState();
     session_.reset();
     engineGeneration_ = 0;
     sessionToken_ = 0;
@@ -487,8 +496,7 @@ bool YivacyState::hasPredictions() const {
 }
 
 void YivacyState::clearUi() {
-    composing_ = false;
-    clearSelection();
+    clearCompositionState();
     if (!ic_) {
         return;
     }
@@ -525,6 +533,8 @@ void YivacyState::renderSnapshot(const YivacySnapshotView *view, bool updateCand
         return;
     }
     composing_ = true;
+    preedit_ = view->preedit;
+    cursorUtf8Bytes_ = view->cursor_utf8_bytes;
 
     // Core may commit clientPreedit before deactivate() on focus-out.
     // Explicit commits use the engine snapshot, never the display text.
@@ -677,7 +687,7 @@ void YivacyAddon::openEngineFromConfig(EngineConfigSnapshot snapshot) {
             learningStore_ = openLearningStore(dbPath, &storeErr);
             if (!learningStore_) {
                 FCITX_WARN() << "Failed to open Yivacy learning store at " << dbPath
-                             << " (code=" << storeErr << ")";
+                             << " (" << formatFfiError(storeErr) << ")";
             } else {
                 FCITX_INFO() << "Opened Yivacy learning store: " << dbPath;
             }
@@ -979,7 +989,7 @@ void YivacyAddon::save() {
     if (learningStore_) {
         const uint32_t rc = yivacy_learning_store_flush(learningStore_.get());
         if (rc != YIVACY_OK) {
-            FCITX_WARN() << "yivacy_learning_store_flush failed: code=" << rc;
+            FCITX_WARN() << "yivacy_learning_store_flush failed: " << formatFfiError(rc);
         }
     }
 }
@@ -1105,7 +1115,7 @@ void YivacyState::syncSurroundingText() {
     const auto flags = ic_->capabilityFlags();
     if (flags.testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
         surrounding_ = {};
-        yivacy_session_set_left_context(session, "");
+        yivacy_session_set_left_context(session, "", YIVACY_LEFT_CONTEXT_PROVIDED);
         return;
     }
     if (!flags.test(fcitx::CapabilityFlag::SurroundingText)) {
@@ -1114,7 +1124,7 @@ void YivacyState::syncSurroundingText() {
     const auto &text = ic_->surroundingText();
     if (!text.isValid()) {
         surrounding_ = {};
-        yivacy_session_set_left_context(session, "");
+        yivacy_session_set_left_context(session, "", YIVACY_LEFT_CONTEXT_PROVIDED);
         return;
     }
     surrounding_.sync(session, extractSurroundingPrefix(text, SurroundingContext::maxChars),
@@ -1124,12 +1134,14 @@ void YivacyState::syncSurroundingText() {
 void YivacyState::commitExternal(const std::string &text) {
     // Direct commits bypass session learning and must break the previous pair.
     surrounding_ = {};
-    yivacy_session_set_left_context(session_.get(), "");
+    yivacy_session_set_left_context(session_.get(), "", YIVACY_LEFT_CONTEXT_PROVIDED);
     ic_->commitString(text);
 }
 
-void YivacyAddon::runCandidateAction(fcitx::InputContext *ic, uint32_t id, auto operation,
-                                      auto value, const char *description) {
+void YivacyAddon::applyCandidateAction(fcitx::InputContext *ic,
+                                       uint32_t candidateId,
+                                       uint32_t action,
+                                       int64_t delta) {
     if (!ic || !learningStore_) {
         return;
     }
@@ -1138,26 +1150,13 @@ void YivacyAddon::runCandidateAction(fcitx::InputContext *ic, uint32_t id, auto 
     if (!session) {
         return;
     }
-    const uint32_t rc = operation(session, id, value, nullptr);
+    const uint32_t rc = yivacy_session_candidate_action(session, candidateId, action, delta, nullptr);
     if (rc != YIVACY_OK) {
-        FCITX_WARN() << description << value << " code=" << rc;
+        FCITX_WARN() << "yivacy_session_candidate_action failed: action=" << action
+                     << " delta=" << delta << " " << formatFfiError(rc);
         return;
     }
     scheduleCandidateQuery(state);
-}
-
-void YivacyAddon::applyCandidateAction(fcitx::InputContext *ic,
-                                       uint32_t candidateId,
-                                       uint32_t action) {
-    runCandidateAction(ic, candidateId, yivacy_session_candidate_action, action,
-                       "yivacy_session_candidate_action failed: action=");
-}
-
-void YivacyAddon::adjustCandidateCount(fcitx::InputContext *ic,
-                                       uint32_t candidateId,
-                                       int64_t delta) {
-    runCandidateAction(ic, candidateId, yivacy_session_candidate_adjust_count, delta,
-                       "yivacy_session_candidate_adjust_count failed: delta=");
 }
 
 void YivacyAddon::requestPredictions(fcitx::InputContext *ic, std::string context) {
@@ -1250,11 +1249,9 @@ void YivacyAddon::selectCandidateById(fcitx::InputContext *ic, uint32_t candidat
     if (!before) {
         return;
     }
-    YivacySnapshot *rawSnap = nullptr;
-    const uint32_t rc =
-        yivacy_session_select_candidate_deferred(session, candidateId, &rawSnap);
-    SnapshotPtr snap(rawSnap);
-    if (rc != YIVACY_OK || !snap) {
+    auto snap = applySessionOp(session, YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED,
+                               static_cast<int64_t>(candidateId));
+    if (!snap) {
         return;
     }
     const auto *view = yivacy_snapshot_view(snap.get());
@@ -1270,20 +1267,15 @@ void YivacyAddon::selectCandidateById(fcitx::InputContext *ic, uint32_t candidat
 
 void YivacyAddon::cancelComposition(YivacyState *state) {
     yivacy_session_cancel_query(state->session());
-    YivacySnapshot *raw = nullptr;
-    if (yivacy_session_cancel(state->session(), &raw) == YIVACY_OK && raw) {
-        SnapshotPtr snap(raw);
+    if (auto snap = applySessionOp(state->session(), YIVACY_SESSION_OP_CANCEL)) {
         state->renderSnapshot(yivacy_snapshot_view(snap.get()), true);
     } else {
         state->clearUi();
     }
 }
 
-void YivacyAddon::applyEditAndSchedule(YivacyState *state,
-                                       YivacySnapshot *rawSnapshot,
-                                       uint32_t statusCode) {
-    SnapshotPtr snap(rawSnapshot);
-    if (statusCode != YIVACY_OK || !snap) {
+void YivacyAddon::applyEditAndSchedule(YivacyState *state, SnapshotPtr snap) {
+    if (!snap) {
         return;
     }
     const auto *view = yivacy_snapshot_view(snap.get());
@@ -1295,16 +1287,14 @@ void YivacyAddon::applyEditAndSchedule(YivacyState *state,
 }
 
 void YivacyAddon::moveCompositionCursor(YivacyState *state, int32_t delta) {
-    YivacySnapshot *raw = nullptr;
-    const uint32_t rc = yivacy_session_edit_move_cursor(state->session(), delta, &raw);
-    applyEditAndSchedule(state, raw, rc);
+    applyEditAndSchedule(state,
+                         applySessionOp(state->session(), YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, delta));
 }
 
 bool YivacyAddon::handleComposingKey(fcitx::InputContext *ic,
                                      YivacyState *state,
                                      YivacySession *session,
                                      const fcitx::Key &key,
-                                     const YivacySnapshotView &curView,
                                      fcitx::CandidateList *candidateList,
                                      bool inExtensionMode) {
     if (key.check(FcitxKey_Escape)) {
@@ -1312,25 +1302,21 @@ bool YivacyAddon::handleComposingKey(fcitx::InputContext *ic,
         return true;
     }
     if (key.check(FcitxKey_BackSpace)) {
-        YivacySnapshot *raw = nullptr;
-        const uint32_t rc = yivacy_session_edit_backspace(session, &raw);
-        // Backspace restores all locked segments to raw input in one edit.
-        if (rc == YIVACY_OK) {
+        if (auto snap = applySessionOp(session, YIVACY_SESSION_OP_EDIT_BACKSPACE)) {
+            // Backspace restores all locked segments to raw input in one edit.
             state->clearSelection();
+            applyEditAndSchedule(state, std::move(snap));
         }
-        applyEditAndSchedule(state, raw, rc);
         return true;
     }
     if (key.check(FcitxKey_Delete)) {
-        YivacySnapshot *raw = nullptr;
-        const uint32_t rc = yivacy_session_edit_delete(session, &raw);
-        applyEditAndSchedule(state, raw, rc);
+        applyEditAndSchedule(state, applySessionOp(session, YIVACY_SESSION_OP_EDIT_DELETE));
         return true;
     }
     if (key.check(FcitxKey_Home) || key.check(FcitxKey_End)) {
         const int target = key.check(FcitxKey_Home) ? 0 : std::numeric_limits<int>::max();
         const int32_t delta =
-            computePreeditCursorDelta(curView.preedit, curView.cursor_utf8_bytes, target);
+            computePreeditCursorDelta(state->preedit(), state->cursorUtf8Bytes(), target);
         if (delta != 0) {
             moveCompositionCursor(state, delta);
         }
@@ -1341,8 +1327,8 @@ bool YivacyAddon::handleComposingKey(fcitx::InputContext *ic,
         return true;
     }
     if (key.check(FcitxKey_Return) || key.check(FcitxKey_KP_Enter)) {
-        if (curView.preedit && curView.preedit[0] != '\0') {
-            state->commitExternal(curView.preedit);
+        if (!state->preedit().empty()) {
+            state->commitExternal(std::string(state->preedit()));
         }
         cancelComposition(state);
         return true;
@@ -1404,15 +1390,9 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
         return;
     }
 
-    const auto curSnap = captureSessionSnapshot(session);
-    const auto *curView = yivacy_snapshot_view(curSnap.get());
-    if (!curView) {
-        return;
-    }
-
-    const bool composing = curView->status != YIVACY_SNAPSHOT_STATUS_IDLE;
+    const bool composing = state->isComposing();
     const auto candidateList = ic->inputPanel().candidateList();
-    const bool inExtensionMode = startsWithExtensionPrefix(curView->preedit);
+    const bool inExtensionMode = composing && startsWithExtensionPrefix(state->preedit());
 
     if (!composing && dynamic_cast<YivacyPredictionList *>(candidateList.get())) {
         if (key.sym() >= FcitxKey_1 && key.sym() <= FcitxKey_9) {
@@ -1431,7 +1411,7 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
     }
 
     if (composing &&
-        handleComposingKey(ic, state, session, key, *curView, candidateList.get(), inExtensionMode)) {
+        handleComposingKey(ic, state, session, key, candidateList.get(), inExtensionMode)) {
         keyEvent.filterAndAccept();
         return;
     }
@@ -1452,10 +1432,9 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
     }
 
     const uint32_t normalized = (cp >= 'A' && cp <= 'Z') ? (cp - 'A' + 'a') : cp;
-    YivacySnapshot *raw = nullptr;
-    const uint32_t rc = yivacy_session_edit_char(session, normalized, &raw);
-    if (rc == YIVACY_OK && raw) {
-        applyEditAndSchedule(state, raw, rc);
+    if (auto snap =
+            applySessionOp(session, YIVACY_SESSION_OP_EDIT_CHAR, static_cast<int64_t>(normalized))) {
+        applyEditAndSchedule(state, std::move(snap));
         keyEvent.filterAndAccept();
     }
 }
@@ -1491,16 +1470,12 @@ void YivacyAddon::invokeActionImpl(const fcitx::InputMethodEntry &entry,
         return;
     }
 
-    YivacySession *session = state->ensureSession();
-    const auto curSnap = captureSessionSnapshot(session);
-    const auto *curView = yivacy_snapshot_view(curSnap.get());
-    if (!curView || curView->status == YIVACY_SNAPSHOT_STATUS_IDLE || !curView->preedit ||
-        curView->preedit[0] == '\0') {
+    if (!state->ensureSession() || state->preedit().empty()) {
         return;
     }
 
     const int32_t delta =
-        computePreeditCursorDelta(curView->preedit, curView->cursor_utf8_bytes, cursor);
+        computePreeditCursorDelta(state->preedit(), state->cursorUtf8Bytes(), cursor);
     if (delta != 0) {
         moveCompositionCursor(state, delta);
     }

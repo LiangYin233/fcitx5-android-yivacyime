@@ -86,6 +86,12 @@ using QueryResultPtr = std::unique_ptr<YivacyCandidateQueryResult, QueryResultDe
 using BufferPtr = std::unique_ptr<YivacyBuffer, BufferDeleter>;
 using PredictionPtr = std::unique_ptr<YivacyPrediction, PredictionDeleter>;
 
+/// Returns the privacy-safe error message from the most recent FFI call on this thread.
+inline std::string_view lastFfiError() noexcept {
+    const char *msg = yivacy_last_error_message();
+    return msg ? std::string_view(msg) : std::string_view{};
+}
+
 struct FuzzyPinyinOptions {
     bool zh_z = false;
     bool ch_c = false;

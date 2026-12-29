@@ -379,7 +379,7 @@ void SurroundingContext::sync(YivacySession *session, std::string prefix, bool s
     }
     pending_.clear();
     confirmed_ = std::move(prefix);
-    yivacy_session_set_left_context(session, confirmed_.c_str());
+    yivacy_session_set_left_context(session, confirmed_.c_str(), YIVACY_LEFT_CONTEXT_PROVIDED);
 }
 
 bool hasReadyPendingUserDb(const std::filesystem::path &userDir) {
@@ -687,6 +687,9 @@ EngineOpenResult openYivacyEngine(const EngineOpenSpec &spec) {
     } else if (res.diagnostic.empty()) {
         std::ostringstream msg;
         msg << "yivacy_engine_open failed: code=" << rc << " stage=" << stage;
+        if (const auto detail = lastFfiError(); !detail.empty()) {
+            msg << " (" << detail << ")";
+        }
         res.diagnostic = msg.str();
     }
     return res;

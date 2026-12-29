@@ -136,13 +136,31 @@ bool candidateHasAttribute(const YivacySnapshot *snap,
     return false;
 }
 
-yivacy::SnapshotPtr refreshSync(YivacySession *session) {
+uint32_t applyOp(YivacySession *session,
+                 uint32_t kind,
+                 int64_t arg = 0,
+                 const char *text = nullptr,
+                 YivacySnapshot **out = nullptr) {
+    const YivacySessionOp op{kind, arg, text};
+    return yivacy_session_apply(session, &op, out);
+}
+
+yivacy::SnapshotPtr applySnap(YivacySession *session, uint32_t kind, int64_t arg = 0) {
     YivacySnapshot *raw = nullptr;
-    const uint32_t rc = yivacy_session_refresh_candidates(session, &raw);
-    if (rc != YIVACY_OK) {
-        return nullptr;
-    }
-    return yivacy::SnapshotPtr(raw);
+    return applyOp(session, kind, arg, nullptr, &raw) == YIVACY_OK ? yivacy::SnapshotPtr(raw)
+                                                                   : nullptr;
+}
+
+uint32_t insertText(YivacySession *session, const char *text) {
+    return applyOp(session, YIVACY_SESSION_OP_EDIT_INSERT_TEXT, 0, text);
+}
+
+uint32_t resetSession(YivacySession *session) {
+    return applyOp(session, YIVACY_SESSION_OP_RESET);
+}
+
+yivacy::SnapshotPtr refreshSync(YivacySession *session) {
+    return applySnap(session, YIVACY_SESSION_OP_REFRESH_CANDIDATES);
 }
 
 bool readBufferString(YivacyBuffer *raw, std::string *out) {
@@ -154,6 +172,23 @@ bool readBufferString(YivacyBuffer *raw, std::string *out) {
     out->assign(reinterpret_cast<const char *>(view->data), view->len);
     return true;
 }
+
+#if YIVACY_ENABLE_LEARNING_STORE
+uint32_t learningStoreExec(const YivacyLearningStore *store,
+                           const std::string &reqJson,
+                           std::string *outJson = nullptr) {
+    YivacyBuffer *raw = nullptr;
+    const uint32_t rc = yivacy_learning_store_exec(
+        store,
+        reinterpret_cast<const uint8_t *>(reqJson.data()),
+        reqJson.size(),
+        outJson ? &raw : nullptr);
+    if (outJson && rc == YIVACY_OK && !readBufferString(raw, outJson)) {
+        return YIVACY_ERR_INTERNAL;
+    }
+    return rc;
+}
+#endif
 
 int testEngineVersionAndParameters(const std::string &dictPath) {
     REQUIRE(!yivacy::engineVersion().empty());
@@ -179,6 +214,15 @@ int testEngineVersionAndParameters(const std::string &dictPath) {
     REQUIRE(emptyOpened.error_code == YIVACY_OK);
     REQUIRE(emptyOpened.engine != nullptr);
     REQUIRE(yivacy_engine_dictionary_size(emptyOpened.engine.get()) == 0);
+    REQUIRE(yivacy::lastFfiError().empty());
+
+    // Failed FFI validation populates yivacy_last_error_message(), cleared on next ffi_guard call.
+    const uint8_t badBytes[] = {0xde, 0xad, 0xbe, 0xef};
+    REQUIRE(yivacy_dictionary_validate(badBytes, sizeof(badBytes)) != YIVACY_OK);
+    REQUIRE(!yivacy::lastFfiError().empty());
+    emptyOpened = yivacy::openYivacyEngine(emptySpec);
+    REQUIRE(emptyOpened.error_code == YIVACY_OK);
+    REQUIRE(yivacy::lastFfiError().empty());
     return 0;
 }
 
@@ -236,41 +280,39 @@ int testCorePinyinAndPartialSelection(const std::string &dictPath) {
     yivacy::SessionPtr session(rawSess);
 
     // 1. Full pinyin: nihao -> 你好
-    REQUIRE(yivacy_session_edit_insert_text(session.get(), "nihao", nullptr) == YIVACY_OK);
+    REQUIRE(insertText(session.get(), "nihao") == YIVACY_OK);
     auto snap = refreshSync(session.get());
     REQUIRE(snap != nullptr);
     REQUIRE(snapshotHasCandidateText(snap.get(), "你好"));
 
     // Reset session
-    YivacySnapshot *resetRaw = nullptr;
-    REQUIRE(yivacy_session_reset(session.get(), &resetRaw) == YIVACY_OK);
-    yivacy::SnapshotPtr resetSnap(resetRaw);
+    auto resetSnap = applySnap(session.get(), YIVACY_SESSION_OP_RESET);
+    REQUIRE(resetSnap != nullptr);
     REQUIRE(yivacy_snapshot_view(resetSnap.get())->status == YIVACY_SNAPSHOT_STATUS_IDLE);
 
     // 2. Abbreviation: nh -> 你好
-    REQUIRE(yivacy_session_edit_insert_text(session.get(), "nh", nullptr) == YIVACY_OK);
+    REQUIRE(insertText(session.get(), "nh") == YIVACY_OK);
     snap = refreshSync(session.get());
     REQUIRE(snap != nullptr);
     REQUIRE(snapshotHasCandidateText(snap.get(), "你好"));
-    REQUIRE(yivacy_session_reset(session.get(), nullptr) == YIVACY_OK);
+    REQUIRE(resetSession(session.get()) == YIVACY_OK);
 
     // 3. Spelling correction: nihoa -> 你好
-    REQUIRE(yivacy_session_edit_insert_text(session.get(), "nihoa", nullptr) == YIVACY_OK);
+    REQUIRE(insertText(session.get(), "nihoa") == YIVACY_OK);
     snap = refreshSync(session.get());
     REQUIRE(snap != nullptr);
     REQUIRE(snapshotHasCandidateText(snap.get(), "你好"));
-    REQUIRE(yivacy_session_reset(session.get(), nullptr) == YIVACY_OK);
+    REQUIRE(resetSession(session.get()) == YIVACY_OK);
 
     // 4. Partial segment selection + UTF-8 cursor offset: nihaoshijie -> select "你好" -> "你好shijie" -> commit
-    REQUIRE(yivacy_session_edit_insert_text(session.get(), "nihaoshijie", nullptr) == YIVACY_OK);
+    REQUIRE(insertText(session.get(), "nihaoshijie") == YIVACY_OK);
     snap = refreshSync(session.get());
     bool foundNiHao = false;
     const uint32_t niHaoId = findCandidateIdByText(snap.get(), "你好", &foundNiHao);
     REQUIRE(foundNiHao);
 
-    YivacySnapshot *selRaw = nullptr;
-    REQUIRE(yivacy_session_select_candidate_deferred(session.get(), niHaoId, &selRaw) == YIVACY_OK);
-    yivacy::SnapshotPtr selSnap(selRaw);
+    auto selSnap = applySnap(session.get(), YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED, niHaoId);
+    REQUIRE(selSnap != nullptr);
     const auto *selView = yivacy_snapshot_view(selSnap.get());
     REQUIRE(selView != nullptr);
     REQUIRE(std::string(selView->preedit) == "你好shijie");
@@ -291,9 +333,8 @@ int testCorePinyinAndPartialSelection(const std::string &dictPath) {
 
     // Backspace after a partial selection restores the full raw code.
     {
-        YivacySnapshot *backRaw = nullptr;
-        REQUIRE(yivacy_session_edit_backspace(session.get(), &backRaw) == YIVACY_OK);
-        yivacy::SnapshotPtr backSnap(backRaw);
+        auto backSnap = applySnap(session.get(), YIVACY_SESSION_OP_EDIT_BACKSPACE);
+        REQUIRE(backSnap != nullptr);
         const auto *backView = yivacy_snapshot_view(backSnap.get());
         REQUIRE(backView != nullptr);
         REQUIRE(std::string(backView->preedit) == "nihaoshijie");
@@ -304,19 +345,17 @@ int testCorePinyinAndPartialSelection(const std::string &dictPath) {
     bool refoundNiHao = false;
     const uint32_t refoundId = findCandidateIdByText(snap.get(), "你好", &refoundNiHao);
     REQUIRE(refoundNiHao);
-    YivacySnapshot *reselectRaw = nullptr;
-    REQUIRE(yivacy_session_select_candidate_deferred(session.get(), refoundId, &reselectRaw) ==
-            YIVACY_OK);
-    yivacy::SnapshotPtr reselectSnap(reselectRaw);
+    auto reselectSnap =
+        applySnap(session.get(), YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED, refoundId);
+    REQUIRE(reselectSnap != nullptr);
     REQUIRE(std::string(yivacy_snapshot_view(reselectSnap.get())->preedit) == "你好shijie");
 
     // Cursor move left and verify UTF-8 cursor moves cleanly.
-    YivacySnapshot *curRaw = nullptr;
-    REQUIRE(yivacy_session_edit_move_cursor(session.get(), -6, &curRaw) == YIVACY_OK);
-    yivacy::SnapshotPtr curSnap(curRaw);
+    auto curSnap = applySnap(session.get(), YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, -6);
+    REQUIRE(curSnap != nullptr);
     const auto *curView = yivacy_snapshot_view(curSnap.get());
     REQUIRE(curView->cursor_utf8_bytes == std::string("你好").size());
-    REQUIRE(yivacy_session_edit_move_cursor(session.get(), 6, nullptr) == YIVACY_OK);
+    REQUIRE(applyOp(session.get(), YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, 6) == YIVACY_OK);
 
     snap = refreshSync(session.get());
     REQUIRE(snap != nullptr);
@@ -325,21 +364,21 @@ int testCorePinyinAndPartialSelection(const std::string &dictPath) {
     REQUIRE(selected.interruptText(Mode::FirstCandidate, *refreshed) ==
             std::string("你好") + refreshed->candidates[0].text +
                 std::string("shijie").substr(refreshed->candidates[0].consumed_code_len));
-    YivacySnapshot *commitRaw = nullptr;
-    REQUIRE(yivacy_session_commit(session.get(), &commitRaw) == YIVACY_OK);
-    yivacy::SnapshotPtr commitSnap(commitRaw);
+    auto commitSnap = applySnap(session.get(), YIVACY_SESSION_OP_COMMIT);
+    REQUIRE(commitSnap != nullptr);
     const auto *commitView = yivacy_snapshot_view(commitSnap.get());
     REQUIRE(commitView->committed.has_commit);
     REQUIRE(std::string(commitView->committed.text).find("你好") == 0);
     REQUIRE(commitView->status == YIVACY_SNAPSHOT_STATUS_IDLE);
 
     // 5. External left context via yivacy_session_set_left_context
-    REQUIRE(yivacy_session_set_left_context(session.get(), "我们今天去") == YIVACY_OK);
-    REQUIRE(yivacy_session_edit_insert_text(session.get(), "gongyuan", nullptr) == YIVACY_OK);
+    REQUIRE(yivacy_session_set_left_context(session.get(), "我们今天去",
+                                            YIVACY_LEFT_CONTEXT_PROVIDED) == YIVACY_OK);
+    REQUIRE(insertText(session.get(), "gongyuan") == YIVACY_OK);
     snap = refreshSync(session.get());
     REQUIRE(snap != nullptr);
     REQUIRE(snapshotHasCandidateText(snap.get(), "公园"));
-    REQUIRE(yivacy_session_reset(session.get(), nullptr) == YIVACY_OK);
+    REQUIRE(resetSession(session.get()) == YIVACY_OK);
 
     return 0;
 }
@@ -362,19 +401,19 @@ int testFuzzyAndOpenCCAndExtensions(const std::string &dictPath) {
         yivacy::SessionPtr session(rawSess);
 
         // Fuzzy: zidao -> 知道 (with zh <-> z enabled)
-        REQUIRE(yivacy_session_edit_insert_text(session.get(), "zidao", nullptr) == YIVACY_OK);
+        REQUIRE(insertText(session.get(), "zidao") == YIVACY_OK);
         auto snap = refreshSync(session.get());
         REQUIRE(snapshotHasCandidateText(snap.get(), "知道"));
-        REQUIRE(yivacy_session_reset(session.get(), nullptr) == YIVACY_OK);
+        REQUIRE(resetSession(session.get()) == YIVACY_OK);
 
         // OpenCC S2T: guojia -> 國家
-        REQUIRE(yivacy_session_edit_insert_text(session.get(), "guojia", nullptr) == YIVACY_OK);
+        REQUIRE(insertText(session.get(), "guojia") == YIVACY_OK);
         snap = refreshSync(session.get());
         REQUIRE(snapshotHasCandidateText(snap.get(), "國家"));
-        REQUIRE(yivacy_session_reset(session.get(), nullptr) == YIVACY_OK);
+        REQUIRE(resetSession(session.get()) == YIVACY_OK);
 
         // Emoji extension: kaixin -> 😄 or 😊
-        REQUIRE(yivacy_session_edit_insert_text(session.get(), "kaixin", nullptr) == YIVACY_OK);
+        REQUIRE(insertText(session.get(), "kaixin") == YIVACY_OK);
         snap = refreshSync(session.get());
         const auto *emojiView = yivacy_snapshot_view(snap.get());
         bool hasEmoji = false;
@@ -385,29 +424,29 @@ int testFuzzyAndOpenCCAndExtensions(const std::string &dictPath) {
             }
         }
         REQUIRE(hasEmoji);
-        REQUIRE(yivacy_session_reset(session.get(), nullptr) == YIVACY_OK);
+        REQUIRE(resetSession(session.get()) == YIVACY_OK);
 
         // Symbol extension: duihao -> ✓ / ✔ or xinghao -> ★
-        REQUIRE(yivacy_session_edit_insert_text(session.get(), "duihao", nullptr) == YIVACY_OK);
+        REQUIRE(insertText(session.get(), "duihao") == YIVACY_OK);
         snap = refreshSync(session.get());
         REQUIRE(snapshotHasCandidateText(snap.get(), "✓") ||
                 snapshotHasCandidateText(snap.get(), "✔") ||
                 yivacy_snapshot_view(snap.get())->candidate_count > 0);
-        REQUIRE(yivacy_session_reset(session.get(), nullptr) == YIVACY_OK);
+        REQUIRE(resetSession(session.get()) == YIVACY_OK);
 
         // uu extension mode: uusz100 -> 壹佰, uusz-12.5 -> 负壹拾贰点伍
-        REQUIRE(yivacy_session_edit_insert_text(session.get(), "uusz100", nullptr) == YIVACY_OK);
+        REQUIRE(insertText(session.get(), "uusz100") == YIVACY_OK);
         snap = refreshSync(session.get());
         REQUIRE(snapshotHasCandidateText(snap.get(), "壹佰"));
-        REQUIRE(yivacy_session_reset(session.get(), nullptr) == YIVACY_OK);
+        REQUIRE(resetSession(session.get()) == YIVACY_OK);
 
-        REQUIRE(yivacy_session_edit_insert_text(session.get(), "uusz-12.5", nullptr) == YIVACY_OK);
+        REQUIRE(insertText(session.get(), "uusz-12.5") == YIVACY_OK);
         snap = refreshSync(session.get());
         REQUIRE(snapshotHasCandidateText(snap.get(), "負壹拾貳點伍"));
-        REQUIRE(yivacy_session_reset(session.get(), nullptr) == YIVACY_OK);
+        REQUIRE(resetSession(session.get()) == YIVACY_OK);
 
         // uu time mode using thread-safe yivacySystemClock
-        REQUIRE(yivacy_session_edit_insert_text(session.get(), "uusj", nullptr) == YIVACY_OK);
+        REQUIRE(insertText(session.get(), "uusj") == YIVACY_OK);
         snap = refreshSync(session.get());
         REQUIRE(snapshotHasCandidateSubstring(snap.get(), "202") ||
                 snapshotHasCandidateSubstring(snap.get(), ":"));
@@ -459,8 +498,8 @@ int testAsyncWorkerCancellation(const std::string &dictPath) {
     const char *keys = "nihao";
     uint64_t lastSeq = 0;
     for (size_t i = 0; i < 5; ++i) {
-        REQUIRE(yivacy_session_edit_char(session.get(), static_cast<uint32_t>(keys[i]), nullptr) ==
-                YIVACY_OK);
+        REQUIRE(applyOp(session.get(), YIVACY_SESSION_OP_EDIT_CHAR,
+                        static_cast<unsigned char>(keys[i])) == YIVACY_OK);
         YivacyCandidateQuery *q = nullptr;
         REQUIRE(yivacy_session_prepare_query(session.get(), &q) == YIVACY_OK);
         worker.submit({{1, 1, ++lastSeq}, yivacy::QueryPtr(q)});
@@ -546,17 +585,16 @@ int testNeuralRerankerLongSentenceAndLeftContext(const std::string &dictPath) {
     yivacy::SessionPtr session(rawSess);
 
     // 1. Long sentence (>= 12 code len, >= 4 chars): triggers ONNX neural reranking.
-    REQUIRE(yivacy_session_edit_insert_text(session.get(), "jintiantianqizhenbucuo", nullptr) ==
-            YIVACY_OK);
+    REQUIRE(insertText(session.get(), "jintiantianqizhenbucuo") == YIVACY_OK);
     if (runQueryAndCheckOnnx(session.get()) != 0) {
         return 1;
     }
 
     // 2. Set left context via external surrounding-text API, then rerank another long sentence.
-    REQUIRE(yivacy_session_commit(session.get(), nullptr) == YIVACY_OK);
-    REQUIRE(yivacy_session_set_left_context(session.get(), "今天天气真不错，") == YIVACY_OK);
-    REQUIRE(yivacy_session_edit_insert_text(session.get(), "womenyiqiqugongyuanba", nullptr) ==
-            YIVACY_OK);
+    REQUIRE(applyOp(session.get(), YIVACY_SESSION_OP_COMMIT) == YIVACY_OK);
+    REQUIRE(yivacy_session_set_left_context(session.get(), "今天天气真不错，",
+                                            YIVACY_LEFT_CONTEXT_PROVIDED) == YIVACY_OK);
+    REQUIRE(insertText(session.get(), "womenyiqiqugongyuanba") == YIVACY_OK);
     return runQueryAndCheckOnnx(session.get());
 }
 #endif
@@ -583,19 +621,15 @@ int testAtomicPendingUserDbReplacement() {
 
     const auto addEntry = [](const auto &store, const char *code, const char *text,
                              const char *reading) {
-        const std::string json = std::string(R"({"entries":[{"layer":"permanent","code":")") +
+        const std::string json = std::string(R"({"op":"merge","data":{"entries":[{"layer":"permanent","code":")") +
             code + R"(","text":")" + text + R"(","reading":)" + reading +
             R"(,"frequency":3,"effective_frequency":3}],)"
-            R"("context_bigrams":[]})";
-        return yivacy_learning_store_merge_json(
-            store.get(), reinterpret_cast<const uint8_t *>(json.data()), json.size());
+            R"("context_bigrams":[]}})";
+        return learningStoreExec(store.get(), json);
     };
     const auto exportDb = [](const auto &store) {
-        YivacyBuffer *raw = nullptr;
         std::string result;
-        if (yivacy_learning_store_export_json(store.get(), &raw) == YIVACY_OK) {
-            readBufferString(raw, &result);
-        }
+        (void)learningStoreExec(store.get(), R"({"op":"export"})", &result);
         return result;
     };
 
@@ -703,17 +737,17 @@ int testLearningStorePersistenceAndMaintenance(const std::string &dictPath) {
         REQUIRE(yivacy_session_new(opened.engine.get(), &rawSess) == YIVACY_OK);
         yivacy::SessionPtr session(rawSess);
 
-        REQUIRE(yivacy_session_edit_insert_text(session.get(), "nihao", nullptr) == YIVACY_OK);
+        REQUIRE(insertText(session.get(), "nihao") == YIVACY_OK);
         auto snap = refreshSync(session.get());
         REQUIRE(snap != nullptr);
-        REQUIRE(yivacy_session_commit(session.get(), nullptr) == YIVACY_OK);
+        REQUIRE(applyOp(session.get(), YIVACY_SESSION_OP_COMMIT) == YIVACY_OK);
         yivacy::SurroundingContext context;
         REQUIRE(context.committed("你好") == "你好");
         context.sync(session.get(), "你好");
         context.sync(session.get(), "你好");
-        REQUIRE(yivacy_session_edit_insert_text(session.get(), "shijie", nullptr) == YIVACY_OK);
+        REQUIRE(insertText(session.get(), "shijie") == YIVACY_OK);
         REQUIRE(refreshSync(session.get()) != nullptr);
-        REQUIRE(yivacy_session_commit(session.get(), nullptr) == YIVACY_OK);
+        REQUIRE(applyOp(session.get(), YIVACY_SESSION_OP_COMMIT) == YIVACY_OK);
         REQUIRE(yivacy_learning_store_flush(store.get()) == YIVACY_OK);
         YivacyPrediction *rawPrediction = nullptr;
         REQUIRE(yivacy_engine_predict_next(opened.engine.get(), "你好", 5, &rawPrediction) == YIVACY_OK);
@@ -724,9 +758,9 @@ int testLearningStorePersistenceAndMaintenance(const std::string &dictPath) {
         REQUIRE(context.committed("世界") == "你好世界");
         context.sync(session.get(), "你好世界");
         context.sync(session.get(), "外部编辑");
-        REQUIRE(yivacy_session_edit_insert_text(session.get(), "jintian", nullptr) == YIVACY_OK);
+        REQUIRE(insertText(session.get(), "jintian") == YIVACY_OK);
         REQUIRE(refreshSync(session.get()) != nullptr);
-        REQUIRE(yivacy_session_commit(session.get(), nullptr) == YIVACY_OK);
+        REQUIRE(applyOp(session.get(), YIVACY_SESSION_OP_COMMIT) == YIVACY_OK);
         REQUIRE(yivacy_learning_store_flush(store.get()) == YIVACY_OK);
         REQUIRE(yivacy_engine_predict_next(opened.engine.get(), "世界", 5, &rawPrediction) == YIVACY_OK);
         prediction.reset(rawPrediction);
@@ -756,68 +790,63 @@ int testLearningStorePersistenceAndMaintenance(const std::string &dictPath) {
         REQUIRE(openErr == YIVACY_OK);
         REQUIRE(store != nullptr);
 
-        YivacyBuffer *rawExport = nullptr;
-        REQUIRE(yivacy_learning_store_export_json(store.get(), &rawExport) == YIVACY_OK);
         std::string exportJson;
-        REQUIRE(readBufferString(rawExport, &exportJson));
+        REQUIRE(learningStoreExec(store.get(), R"({"op":"export"})", &exportJson) == YIVACY_OK);
         REQUIRE(exportJson.size() > 2);
-        std::vector<uint8_t> backup(exportJson.begin(), exportJson.end());
 
-        YivacyBuffer *rawList = nullptr;
-        REQUIRE(yivacy_learning_store_list_entries(
-                    store.get(), YIVACY_USER_CLEAR_FREQUENCY, 0, 20,
-                    YIVACY_USER_SORT_ALPHABETICAL, nullptr, &rawList) == YIVACY_OK);
         std::string listJson;
-        REQUIRE(readBufferString(rawList, &listJson));
+        REQUIRE(learningStoreExec(
+                    store.get(),
+                    R"({"op":"list_entries","layer":"frequency","offset":0,"page_size":20,"sort":"alphabetical"})",
+                    &listJson) == YIVACY_OK);
         REQUIRE(listJson.find("nihao") != std::string::npos);
 
         // Merge one permanent user entry so the permanent-only delete path is exercised.
         const std::string permanentEntry =
-            R"({"entries":[{"layer":"permanent","code":"nihao","text":"你好",)"
+            R"({"op":"merge","data":{"entries":[{"layer":"permanent","code":"nihao","text":"你好",)"
             R"("reading":["ni","hao"],"frequency":3,"effective_frequency":3}],)"
-            R"("context_bigrams":[]})";
-        REQUIRE(yivacy_learning_store_merge_json(
-                    store.get(), reinterpret_cast<const uint8_t *>(permanentEntry.data()),
-                    permanentEntry.size()) == YIVACY_OK);
+            R"("context_bigrams":[]}})";
+        REQUIRE(learningStoreExec(store.get(), permanentEntry) == YIVACY_OK);
 
-        YivacyBuffer *rawPermanentList = nullptr;
-        REQUIRE(yivacy_learning_store_list_entries(
-                    store.get(), YIVACY_USER_CLEAR_PERMANENT, 0, 20,
-                    YIVACY_USER_SORT_ALPHABETICAL, nullptr, &rawPermanentList) == YIVACY_OK);
         std::string permanentJson;
-        REQUIRE(readBufferString(rawPermanentList, &permanentJson));
+        REQUIRE(learningStoreExec(
+                    store.get(),
+                    R"({"op":"list_entries","layer":"permanent","offset":0,"page_size":20,"sort":"alphabetical"})",
+                    &permanentJson) == YIVACY_OK);
         REQUIRE(permanentJson.find("\"nihao\"") != std::string::npos);
 
-        uint64_t deleted = 0;
-        REQUIRE(yivacy_learning_store_delete_entry(
-                    store.get(), "nihao", "你好", &deleted) == YIVACY_OK);
-        REQUIRE(deleted == 1);
+        std::string deleteResp;
+        REQUIRE(learningStoreExec(
+                    store.get(),
+                    R"({"op":"delete_entry","layer":"permanent","code":"nihao","text":"你好"})",
+                    &deleteResp) == YIVACY_OK);
+        REQUIRE(deleteResp.find(R"("deleted_rows":1)") != std::string::npos);
 
-        YivacyBuffer *rawPermanentAfterDelete = nullptr;
-        REQUIRE(yivacy_learning_store_list_entries(
-                    store.get(), YIVACY_USER_CLEAR_PERMANENT, 0, 20,
-                    YIVACY_USER_SORT_ALPHABETICAL, nullptr, &rawPermanentAfterDelete) == YIVACY_OK);
         std::string permanentAfterJson;
-        REQUIRE(readBufferString(rawPermanentAfterDelete, &permanentAfterJson));
+        REQUIRE(learningStoreExec(
+                    store.get(),
+                    R"({"op":"list_entries","layer":"permanent","offset":0,"page_size":20,"sort":"alphabetical"})",
+                    &permanentAfterJson) == YIVACY_OK);
         REQUIRE(permanentAfterJson.find("\"nihao\"") == std::string::npos);
 
         // Deleting again removes nothing: the permanent layer no longer holds the entry.
-        deleted = 0;
-        REQUIRE(yivacy_learning_store_delete_entry(
-                    store.get(), "nihao", "你好", &deleted) == YIVACY_OK);
-        REQUIRE(deleted == 0);
+        deleteResp.clear();
+        REQUIRE(learningStoreExec(
+                    store.get(),
+                    R"({"op":"delete_entry","layer":"permanent","code":"nihao","text":"你好"})",
+                    &deleteResp) == YIVACY_OK);
+        REQUIRE(deleteResp.find(R"("deleted_rows":0)") != std::string::npos);
 
         // Learned frequency rows are untouched by the permanent-layer delete.
-        YivacyBuffer *rawFrequencyAfterDelete = nullptr;
-        REQUIRE(yivacy_learning_store_list_entries(
-                    store.get(), YIVACY_USER_CLEAR_FREQUENCY, 0, 20,
-                    YIVACY_USER_SORT_ALPHABETICAL, nullptr, &rawFrequencyAfterDelete) == YIVACY_OK);
         std::string frequencyAfterJson;
-        REQUIRE(readBufferString(rawFrequencyAfterDelete, &frequencyAfterJson));
+        REQUIRE(learningStoreExec(
+                    store.get(),
+                    R"({"op":"list_entries","layer":"frequency","offset":0,"page_size":20,"sort":"alphabetical"})",
+                    &frequencyAfterJson) == YIVACY_OK);
         REQUIRE(frequencyAfterJson.find("\"nihao\"") != std::string::npos);
 
-        REQUIRE(yivacy_learning_store_clear(store.get(), YIVACY_USER_CLEAR_ALL) == YIVACY_OK);
-        REQUIRE(yivacy_learning_store_merge_json(store.get(), backup.data(), backup.size()) ==
+        REQUIRE(learningStoreExec(store.get(), R"({"op":"clear","scope":"all"})") == YIVACY_OK);
+        REQUIRE(learningStoreExec(store.get(), R"({"op":"merge","data":)" + exportJson + "}") ==
                 YIVACY_OK);
         REQUIRE(yivacy_learning_store_flush(store.get()) == YIVACY_OK);
     }
@@ -895,7 +924,7 @@ int testPreeditCursorDeltaAndMoveCursor(const std::string &dictPath) {
     REQUIRE(yivacy_session_new(opened.engine.get(), &rawSess) == YIVACY_OK);
     yivacy::SessionPtr session(rawSess);
 
-    REQUIRE(yivacy_session_edit_insert_text(session.get(), "nihaoshijie", nullptr) == YIVACY_OK);
+    REQUIRE(insertText(session.get(), "nihaoshijie") == YIVACY_OK);
     {
         YivacySnapshot *snapRaw = nullptr;
         REQUIRE(yivacy_session_snapshot(session.get(), &snapRaw) == YIVACY_OK);
@@ -906,22 +935,20 @@ int testPreeditCursorDeltaAndMoveCursor(const std::string &dictPath) {
             yivacy::computePreeditCursorDelta(view->preedit, view->cursor_utf8_bytes, 5);
         REQUIRE(delta == -6);
 
-        YivacySnapshot *movedRaw = nullptr;
-        REQUIRE(yivacy_session_edit_move_cursor(session.get(), delta, &movedRaw) == YIVACY_OK);
-        yivacy::SnapshotPtr moved(movedRaw);
+        auto moved = applySnap(session.get(), YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, delta);
+        REQUIRE(moved != nullptr);
         REQUIRE(yivacy_snapshot_view(moved.get())->cursor_utf8_bytes == 5);
     }
 
     // Move back to end and select partial "你好" -> "你好shijie".
-    REQUIRE(yivacy_session_edit_move_cursor(session.get(), 6, nullptr) == YIVACY_OK);
+    REQUIRE(applyOp(session.get(), YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, 6) == YIVACY_OK);
     auto candSnap = refreshSync(session.get());
     bool foundNiHao = false;
     const uint32_t niHaoId = findCandidateIdByText(candSnap.get(), "你好", &foundNiHao);
     REQUIRE(foundNiHao);
 
-    YivacySnapshot *selRaw = nullptr;
-    REQUIRE(yivacy_session_select_candidate_deferred(session.get(), niHaoId, &selRaw) == YIVACY_OK);
-    yivacy::SnapshotPtr selSnap(selRaw);
+    auto selSnap = applySnap(session.get(), YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED, niHaoId);
+    REQUIRE(selSnap != nullptr);
     const auto *selView = yivacy_snapshot_view(selSnap.get());
     REQUIRE(std::string(selView->preedit) == mixed);
     REQUIRE(selView->cursor_utf8_bytes == mixed.size());
@@ -931,9 +958,8 @@ int testPreeditCursorDeltaAndMoveCursor(const std::string &dictPath) {
         const int32_t delta =
             yivacy::computePreeditCursorDelta(selView->preedit, selView->cursor_utf8_bytes, 5);
         REQUIRE(delta == -3);
-        YivacySnapshot *movedRaw = nullptr;
-        REQUIRE(yivacy_session_edit_move_cursor(session.get(), delta, &movedRaw) == YIVACY_OK);
-        yivacy::SnapshotPtr moved(movedRaw);
+        auto moved = applySnap(session.get(), YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, delta);
+        REQUIRE(moved != nullptr);
         const auto *movedView = yivacy_snapshot_view(moved.get());
         REQUIRE(movedView->cursor_utf8_bytes == lockedBytes + 3);
 
@@ -941,16 +967,14 @@ int testPreeditCursorDeltaAndMoveCursor(const std::string &dictPath) {
         const int32_t clampDelta = yivacy::computePreeditCursorDelta(
             movedView->preedit, movedView->cursor_utf8_bytes, 1);
         REQUIRE(clampDelta == -4);
-        YivacySnapshot *clampedRaw = nullptr;
-        REQUIRE(yivacy_session_edit_move_cursor(session.get(), clampDelta, &clampedRaw) ==
-                YIVACY_OK);
-        yivacy::SnapshotPtr clamped(clampedRaw);
+        auto clamped = applySnap(session.get(), YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, clampDelta);
+        REQUIRE(clamped != nullptr);
         REQUIRE(yivacy_snapshot_view(clamped.get())->cursor_utf8_bytes == lockedBytes);
     }
 
     // Extension mode ("uusz100"): cursor moves freely across the preedit.
-    REQUIRE(yivacy_session_reset(session.get(), nullptr) == YIVACY_OK);
-    REQUIRE(yivacy_session_edit_insert_text(session.get(), "uusz100", nullptr) == YIVACY_OK);
+    REQUIRE(resetSession(session.get()) == YIVACY_OK);
+    REQUIRE(insertText(session.get(), "uusz100") == YIVACY_OK);
     {
         YivacySnapshot *extRaw = nullptr;
         REQUIRE(yivacy_session_snapshot(session.get(), &extRaw) == YIVACY_OK);
@@ -959,9 +983,8 @@ int testPreeditCursorDeltaAndMoveCursor(const std::string &dictPath) {
         const int32_t delta =
             yivacy::computePreeditCursorDelta(extView->preedit, extView->cursor_utf8_bytes, 2);
         REQUIRE(delta == -5);
-        YivacySnapshot *movedRaw = nullptr;
-        REQUIRE(yivacy_session_edit_move_cursor(session.get(), delta, &movedRaw) == YIVACY_OK);
-        yivacy::SnapshotPtr moved(movedRaw);
+        auto moved = applySnap(session.get(), YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, delta);
+        REQUIRE(moved != nullptr);
         REQUIRE(yivacy_snapshot_view(moved.get())->cursor_utf8_bytes == 2);
     }
 
@@ -985,12 +1008,10 @@ int testCandidateActionsAndPredictions(const std::string &dictPath) {
 
         // Seed one permanent entry so the delete action removes a real row.
         const std::string permanentEntry =
-            R"({"entries":[{"layer":"permanent","code":"nihao","text":"你好",)"
+            R"({"op":"merge","data":{"entries":[{"layer":"permanent","code":"nihao","text":"你好",)"
             R"("reading":["ni","hao"],"frequency":3,"effective_frequency":3}],)"
-            R"("context_bigrams":[]})";
-        REQUIRE(yivacy_learning_store_merge_json(
-                    store.get(), reinterpret_cast<const uint8_t *>(permanentEntry.data()),
-                    permanentEntry.size()) == YIVACY_OK);
+            R"("context_bigrams":[]}})";
+        REQUIRE(learningStoreExec(store.get(), permanentEntry) == YIVACY_OK);
 
         yivacy::EngineOpenSpec spec;
         spec.dictionary_path = dictPath;
@@ -1003,7 +1024,7 @@ int testCandidateActionsAndPredictions(const std::string &dictPath) {
         REQUIRE(yivacy_session_new(opened.engine.get(), &rawSess) == YIVACY_OK);
         yivacy::SessionPtr session(rawSess);
 
-        REQUIRE(yivacy_session_edit_insert_text(session.get(), "nihao", nullptr) == YIVACY_OK);
+        REQUIRE(insertText(session.get(), "nihao") == YIVACY_OK);
         auto snap = refreshSync(session.get());
         REQUIRE(snap != nullptr);
         bool foundNiHao = false;
@@ -1012,16 +1033,14 @@ int testCandidateActionsAndPredictions(const std::string &dictPath) {
 
         // Pin is a toggle: applying it twice pins and then unpins.
         for (int i = 0; i < 2; ++i) {
-            YivacyCandidateActionResult *rawResult = nullptr;
+            YivacyBuffer *rawResult = nullptr;
             REQUIRE(yivacy_session_candidate_action(
-                        session.get(), niHaoId, YIVACY_CANDIDATE_ACTION_PIN, &rawResult) ==
+                        session.get(), niHaoId, YIVACY_CANDIDATE_ACTION_PIN, 0, &rawResult) ==
                     YIVACY_OK);
-            REQUIRE(rawResult != nullptr);
-            const auto *resultView = yivacy_candidate_action_result_view(rawResult);
-            REQUIRE(resultView != nullptr);
-            REQUIRE(std::string(resultView->code) == "nihao");
-            REQUIRE(std::string(resultView->text) == "你好");
-            yivacy_candidate_action_result_destroy(rawResult);
+            std::string resultJson;
+            REQUIRE(readBufferString(rawResult, &resultJson));
+            REQUIRE(resultJson.find(R"("code":"nihao")") != std::string::npos);
+            REQUIRE(resultJson.find(R"("text":"你好")") != std::string::npos);
             snap = refreshSync(session.get());
             REQUIRE(snap != nullptr);
             REQUIRE(snapshotHasCandidateText(snap.get(), "你好"));
@@ -1033,18 +1052,18 @@ int testCandidateActionsAndPredictions(const std::string &dictPath) {
 
         // Adjust count adds and removes stored usage without hiding the candidate.
         {
-            YivacyCandidateActionResult *rawResult = nullptr;
-            REQUIRE(yivacy_session_candidate_adjust_count(session.get(), niHaoId, 1,
-                                                          &rawResult) == YIVACY_OK);
-            REQUIRE(rawResult != nullptr);
-            const auto *resultView = yivacy_candidate_action_result_view(rawResult);
-            REQUIRE(resultView != nullptr);
-            REQUIRE(std::string(resultView->code) == "nihao");
-            REQUIRE(std::string(resultView->text) == "你好");
-            yivacy_candidate_action_result_destroy(rawResult);
+            YivacyBuffer *rawResult = nullptr;
+            REQUIRE(yivacy_session_candidate_action(
+                        session.get(), niHaoId, YIVACY_CANDIDATE_ACTION_ADJUST_COUNT, 1,
+                        &rawResult) == YIVACY_OK);
+            std::string resultJson;
+            REQUIRE(readBufferString(rawResult, &resultJson));
+            REQUIRE(resultJson.find(R"("code":"nihao")") != std::string::npos);
+            REQUIRE(resultJson.find(R"("text":"你好")") != std::string::npos);
 
-            REQUIRE(yivacy_session_candidate_adjust_count(session.get(), niHaoId, -1,
-                                                          nullptr) == YIVACY_OK);
+            REQUIRE(yivacy_session_candidate_action(
+                        session.get(), niHaoId, YIVACY_CANDIDATE_ACTION_ADJUST_COUNT, -1,
+                        nullptr) == YIVACY_OK);
             snap = refreshSync(session.get());
             REQUIRE(snap != nullptr);
             REQUIRE(snapshotHasCandidateText(snap.get(), "你好"));
@@ -1055,14 +1074,15 @@ int testCandidateActionsAndPredictions(const std::string &dictPath) {
         // Block hides the candidate from the next query.
         {
             REQUIRE(yivacy_session_candidate_action(
-                        session.get(), niHaoId, YIVACY_CANDIDATE_ACTION_BLOCK, nullptr) ==
+                        session.get(), niHaoId, YIVACY_CANDIDATE_ACTION_BLOCK, 0, nullptr) ==
                     YIVACY_OK);
             snap = refreshSync(session.get());
             REQUIRE(snap != nullptr);
             REQUIRE(!snapshotHasCandidateText(snap.get(), "你好"));
 
-            REQUIRE(yivacy_learning_store_clear_override(
-                        store.get(), "nihao", "你好") == YIVACY_OK);
+            REQUIRE(learningStoreExec(
+                        store.get(),
+                        R"({"op":"clear_override","code":"nihao","text":"你好"})") == YIVACY_OK);
             snap = refreshSync(session.get());
             REQUIRE(snap != nullptr);
             REQUIRE(snapshotHasCandidateText(snap.get(), "你好"));
@@ -1073,15 +1093,13 @@ int testCandidateActionsAndPredictions(const std::string &dictPath) {
         const uint32_t deleteId = findCandidateIdByText(snap.get(), "你好", &reFound);
         REQUIRE(reFound);
         {
-            YivacyCandidateActionResult *rawResult = nullptr;
+            YivacyBuffer *rawResult = nullptr;
             REQUIRE(yivacy_session_candidate_action(
-                        session.get(), deleteId, YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY,
+                        session.get(), deleteId, YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY, 0,
                         &rawResult) == YIVACY_OK);
-            REQUIRE(rawResult != nullptr);
-            const auto *resultView = yivacy_candidate_action_result_view(rawResult);
-            REQUIRE(resultView != nullptr);
-            REQUIRE(resultView->deleted_entries == 1);
-            yivacy_candidate_action_result_destroy(rawResult);
+            std::string resultJson;
+            REQUIRE(readBufferString(rawResult, &resultJson));
+            REQUIRE(resultJson.find(R"("deleted_entries":1)") != std::string::npos);
         }
         REQUIRE(yivacy_learning_store_flush(store.get()) == YIVACY_OK);
         std::filesystem::remove_all(tmpDir, ec);

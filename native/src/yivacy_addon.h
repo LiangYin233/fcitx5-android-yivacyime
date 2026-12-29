@@ -91,6 +91,8 @@ public:
         return ticket.session_token == sessionToken_ && ticket.query_seq == querySeq_;
     }
     bool isComposing() const noexcept { return composing_; }
+    std::string_view preedit() const noexcept { return preedit_; }
+    size_t cursorUtf8Bytes() const noexcept { return cursorUtf8Bytes_; }
 
     void renderSnapshot(const YivacySnapshotView *view, bool updateCandidates);
     void clearUi();
@@ -108,6 +110,13 @@ public:
     }
 
 private:
+    void clearCompositionState() noexcept {
+        composing_ = false;
+        preedit_.clear();
+        cursorUtf8Bytes_ = 0;
+        clearSelection();
+    }
+
     YivacyAddon *addon_;
     fcitx::InputContext *ic_;
     SessionPtr session_;
@@ -116,6 +125,8 @@ private:
     uint64_t sessionToken_ = 0;
     uint64_t querySeq_ = 0;
     bool composing_ = false;
+    std::string preedit_;
+    size_t cursorUtf8Bytes_ = 0;
     SelectedPrefix selectedPrefix_;
     bool nextSingleQuoteClosing_ = false;
     bool nextDoubleQuoteClosing_ = false;
@@ -154,8 +165,10 @@ public:
     bool canActOnCandidates() const noexcept { return learningStore_ != nullptr; }
 
     void selectCandidateById(fcitx::InputContext *ic, uint32_t candidateId);
-    void applyCandidateAction(fcitx::InputContext *ic, uint32_t candidateId, uint32_t action);
-    void adjustCandidateCount(fcitx::InputContext *ic, uint32_t candidateId, int64_t delta);
+    void applyCandidateAction(fcitx::InputContext *ic,
+                              uint32_t candidateId,
+                              uint32_t action,
+                              int64_t delta = 0);
     void requestPredictions(fcitx::InputContext *ic, std::string context);
     void selectPrediction(fcitx::InputContext *ic, const fcitx::CandidateWord &word);
     void scheduleCandidateQuery(YivacyState *state);
@@ -164,8 +177,6 @@ private:
     bool canPredict() const noexcept {
         return engine_ && (rerankerActive_ || learningStore_) && *config_.predictionEnabled;
     }
-    void runCandidateAction(fcitx::InputContext *ic, uint32_t id, auto operation,
-                            auto value, const char *description);
     void clearAllPredictionUis();
     bool predictForContext(fcitx::InputContext *ic, std::string context);
     void clearPredictionUi(fcitx::InputContext *ic);
@@ -196,15 +207,12 @@ private:
     void destroyAllSessions(bool cancelQueries = false);
     void syncSurroundingText(fcitx::InputContext *ic);
     void cancelComposition(YivacyState *state);
-    void applyEditAndSchedule(YivacyState *state,
-                              YivacySnapshot *rawSnapshot,
-                              uint32_t statusCode);
+    void applyEditAndSchedule(YivacyState *state, SnapshotPtr snap);
     void moveCompositionCursor(YivacyState *state, int32_t delta);
     bool handleComposingKey(fcitx::InputContext *ic,
                             YivacyState *state,
                             YivacySession *session,
                             const fcitx::Key &key,
-                            const YivacySnapshotView &curView,
                             fcitx::CandidateList *candidateList,
                             bool inExtensionMode);
     bool handleChinesePunctuationKey(YivacyState *state,
