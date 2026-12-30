@@ -748,7 +748,7 @@ void YivacyAddon::initStatusActions() {
         [this]() { toggleOption(config_.symbolEnabled); });
     // Prediction and punctuation are purely input-layer behaviour, so no engine reopen.
     predictionAction_ = registerToggleAction(
-        uiManager, "yivacy-prediction", "联想", "上屏后联想下一个字或词",
+        uiManager, "yivacy-prediction", "联想预测", "联想预测",
         [this]() { toggleOption(config_.predictionEnabled, false); });
 
     // fcitx5-android resolves keyboard key labels by looking for a status action

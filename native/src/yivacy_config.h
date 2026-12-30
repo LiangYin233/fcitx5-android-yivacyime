@@ -106,7 +106,7 @@ struct InterruptCommitMeta {
 inline constexpr InterruptCommitMeta kInterruptCommits[] = {
     {"None", "不上屏"},
     {"Pinyin", "上屏拼音"},
-    {"FirstCandidate", "上屏第一个选项"},
+    {"FirstCandidate", "上屏首选词"},
 };
 
 template <>
@@ -148,66 +148,54 @@ using InterruptCommitConfigOption =
 
 FCITX_CONFIGURATION(
     YivacyConfig,
-    InterruptCommitConfigOption interruptCommit{
-        this, "InterruptCommit", "切换输入法时预编辑处理", InterruptCommitOption::None};
+    BoolTooltipOption predictionEnabled{
+        this, "PredictionEnabled", "联想预测", true, {}, {},
+        fcitx::ToolTipAnnotation("上屏后，根据上下文和学习记录推荐下一个字或词")};
     fcitx::Option<bool> learningEnabled{
         this, "LearningEnabled", "个性化学习", true};
-    BoolTooltipOption abbrevFirstLetter{
-        this, "AbbrevFirstLetter", "首字母简拼", true,
-        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
-        fcitx::ToolTipAnnotation("例如 nh → 你好")};
-    BoolTooltipOption abbrevZhChSh{
-        this, "AbbrevZhChSh", "zh / ch / sh 简拼", true,
-        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
-        fcitx::ToolTipAnnotation("使用双字母声母简拼；末尾拼音补全始终保留")};
     BoolTooltipOption emojiEnabled{
-        this, "EmojiEnabled", "表情联想", true,
-        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
-        fcitx::ToolTipAnnotation("完整词条匹配时显示 Emoji 候选")};
+        this, "EmojiEnabled", "表情联想", true, {}, {},
+        fcitx::ToolTipAnnotation("匹配完整词条时显示相关表情")};
     BoolTooltipOption symbolEnabled{
-        this, "SymbolEnabled", "符号联想", true,
-        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
-        fcitx::ToolTipAnnotation("完整词条匹配时显示符号候选")};
-    BoolTooltipOption predictionEnabled{
-        this, "PredictionEnabled", "上屏后联想下一个字或词", true,
-        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
-        fcitx::ToolTipAnnotation("上屏后，在候选栏显示神经模型预测的单字和根据学习记录联想的词语")};
+        this, "SymbolEnabled", "符号联想", true, {}, {},
+        fcitx::ToolTipAnnotation("匹配完整词条时显示相关符号")};
+
     BoolTooltipOption chinesePunctuation{
-        this, "ChinesePunctuation", "中文标点", true,
-        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
-        fcitx::ToolTipAnnotation("按 , . ' \" 等键直接上屏 ，。‘’“” 等全角标点（uu 扩展模式除外）；关闭后保持半角")};
+        this, "ChinesePunctuation", "中文标点", true, {}, {},
+        fcitx::ToolTipAnnotation("将英文标点转为中文标点，uu 扩展模式除外")};
     OpenCCOption openccProfile{
         this, "OpenCCProfile", "输出字形", OpenCCProfileOption::Unchanged};
+    InterruptCommitConfigOption interruptCommit{
+        this, "InterruptCommit", "切换输入法时的上屏方式", InterruptCommitOption::None};
 
-    BoolTooltipOption rerankerEnabled{
-        this, "RerankerEnabled", "YivacyIME-LM 神经重排", true,
-        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
-        fcitx::ToolTipAnnotation("本地 INT8 量化语言模型，融合上下文语义与拼音特征对长句候选端侧精排")};
-    BoolTooltipOption rerankerContextEnabled{
-        this, "RerankerContextEnabled", "神经重排会话内连续上屏上下文", true,
-        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
-        fcitx::ToolTipAnnotation("使用同会话已上屏文字或编辑器提供的光标前文做端侧重排")};
-    BoolTooltipOption octagramEnabled{
-        this, "OctagramEnabled", "启用 Octagram 搭配模型", true,
-        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
-        fcitx::ToolTipAnnotation("加载已同步的 octagram.gram 搭配模型，提升长句召回")};
-    BoolTooltipOption octagramContextEnabled{
-        this, "OctagramContextEnabled", "Octagram 会话内连续上屏上下文", true,
-        fcitx::NoConstrain<bool>(), fcitx::DefaultMarshaller<bool>(),
-        fcitx::ToolTipAnnotation("使用同会话已上屏文字或编辑器提供的光标前文辅助搭配")};
-
+    BoolTooltipOption abbrevFirstLetter{
+        this, "AbbrevFirstLetter", "首字母简拼", true, {}, {},
+        fcitx::ToolTipAnnotation("输入 nh 可匹配「你好」")};
+    BoolTooltipOption abbrevZhChSh{
+        this, "AbbrevZhChSh", "zh / ch / sh 简拼", true, {}, {},
+        fcitx::ToolTipAnnotation("使用双字母声母简拼，不影响末尾拼音补全")};
     FuzzyTooltipOption fuzzy{
-        this, "Fuzzy", "模糊音", YivacyFuzzyConfig{},
-        fcitx::NoConstrain<YivacyFuzzyConfig>(),
-        fcitx::DefaultMarshaller<YivacyFuzzyConfig>(),
-        fcitx::ToolTipAnnotation("关闭时仅匹配标准拼音")};
+        this, "Fuzzy", "模糊音", {}, {}, {},
+        fcitx::ToolTipAnnotation("选择可混用的声母和韵母")};
+
     fcitx::Option<bool> showTokenPath{
         this, "ShowTokenPath", "显示首选分词路径（拼音）", false};
     CandidateTagsTooltipOption candidateTags{
-        this, "CandidateTags", "候选标签显示", YivacyCandidateTagsConfig{},
-        fcitx::NoConstrain<YivacyCandidateTagsConfig>(),
-        fcitx::DefaultMarshaller<YivacyCandidateTagsConfig>(),
-        fcitx::ToolTipAnnotation("选择要在候选中显示的来源、模型与纠错标签")};
+        this, "CandidateTags", "候选标签", {}, {}, {},
+        fcitx::ToolTipAnnotation("选择候选词旁显示的来源、模型和纠错标签")};
+
+    BoolTooltipOption rerankerEnabled{
+        this, "RerankerEnabled", "神经重排", true, {}, {},
+        fcitx::ToolTipAnnotation("使用本地 YivacyIME-LM 模型调整长句候选顺序")};
+    BoolTooltipOption rerankerContextEnabled{
+        this, "RerankerContextEnabled", "神经重排上下文", true, {}, {},
+        fcitx::ToolTipAnnotation("重排时参考本次会话已上屏的文字或光标前的内容")};
+    BoolTooltipOption octagramEnabled{
+        this, "OctagramEnabled", "Octagram 搭配模型", true, {}, {},
+        fcitx::ToolTipAnnotation("使用已同步的 octagram.gram 匹配长句中的词语搭配")};
+    BoolTooltipOption octagramContextEnabled{
+        this, "OctagramContextEnabled", "Octagram 上下文", true, {}, {},
+        fcitx::ToolTipAnnotation("匹配搭配时参考本次会话已上屏的文字或光标前的内容")};
 );
 
 inline RuntimeParameters toRuntimeParameters(const YivacyConfig &cfg,
