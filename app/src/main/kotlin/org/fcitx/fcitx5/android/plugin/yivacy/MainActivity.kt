@@ -140,8 +140,7 @@ class MainActivity : ComponentActivity() {
                             "清空", model::clearCompiledDictionary,
                         )
                     },
-                    onRemove = { entries ->
-                        val names = entries.map(DictionaryEntry::fileName)
+                    onRemove = { names ->
                         val message = buildString {
                             appendLine("确定从插件中移除以下 ${names.size} 个词库文件吗？")
                             if (names.size == library?.dictionaries?.size) appendLine("移除后主词库将为空。")

@@ -38,22 +38,10 @@ std::string candidateTokenPath(YivacySession *session, uint32_t candidateId) {
     }
     std::string text;
     for (size_t i = 0; i < path.count; ++i) {
-        const auto &token = path.tokens[i];
         if (i) {
-            text += " / ";
+            text += "'";
         }
-        text += ffi::text(token.text);
-        text += "（";
-        if (!token.reading_count) {
-            text += ffi::text(token.code);
-        }
-        for (size_t j = 0; j < token.reading_count; ++j) {
-            if (j) {
-                text += ' ';
-            }
-            text += ffi::text(token.reading[j]);
-        }
-        text += "）";
+        text += ffi::text(path.tokens[i].code);
     }
     return text;
 }

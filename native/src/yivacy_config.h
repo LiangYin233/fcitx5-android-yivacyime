@@ -201,6 +201,8 @@ FCITX_CONFIGURATION(
         fcitx::NoConstrain<YivacyFuzzyConfig>(),
         fcitx::DefaultMarshaller<YivacyFuzzyConfig>(),
         fcitx::ToolTipAnnotation("关闭时仅匹配标准拼音")};
+    fcitx::Option<bool> showTokenPath{
+        this, "ShowTokenPath", "显示首选分词路径（拼音）", false};
     CandidateTagsTooltipOption candidateTags{
         this, "CandidateTags", "候选标签显示", YivacyCandidateTagsConfig{},
         fcitx::NoConstrain<YivacyCandidateTagsConfig>(),

@@ -79,7 +79,6 @@ internal fun MoreScreen(
         }
         if (library != null) item {
             SettingsGroup("数据管理") {
-                SettingsAction("查看用户词典", Icons.Default.Info, onClick = onGoToUserDict)
                 SettingsAction("备份用户数据", Icons.Default.Settings, onClick = onExport)
                 SettingsAction("合并备份", Icons.Default.AddCircle, onClick = onMerge)
                 with(library.userDictionary) {
@@ -110,7 +109,7 @@ internal fun MoreScreen(
         MorePanel.Instructions -> GuideSheet("使用说明与输入法设置", dismiss) {
             GuideParagraph("授权与同步", "点击「授权 Fcitx5 数据目录」，在目录选择器左上角菜单中选择「Fcitx 5 for Android」。授权后，导入或修改词库和模型会自动同步，也可以查看和管理打字积累的用户词典与调频数据。")
             GuideParagraph("导入词库", "在词库管理页导入纯全拼 .dict.yaml 分表，可多选合并。单独导入 .bin 会替换主词库，并移除插件内已有的源文件。")
-            GuideParagraph("输入偏好", "在 Fcitx5 的「字在输入法」设置或键盘工具栏「⋯」中调节简繁转换、模糊音和候选标签等选项。")
+            GuideParagraph("输入偏好", "在 Fcitx5 的「字在输入法」设置中可调节简繁转换、模糊音和候选标签。开启「显示首选分词路径（拼音）」后，词与词之间用单引号分隔。")
             GuideParagraph("Octagram 搭配模型", "导入 .gram 模型后，可在 Fcitx5 的「字在输入法」设置中开关 Octagram 模型与搭配上下文。")
             TextButton(onClick = {
                 dismiss()

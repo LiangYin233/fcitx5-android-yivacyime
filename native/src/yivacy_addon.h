@@ -49,20 +49,23 @@ struct EngineConfigSnapshot {
     bool operator==(const EngineConfigSnapshot &) const = default;
 };
 
+class YivacyCandidateList;
+
 class YivacyCandidateWord final : public fcitx::CandidateWord {
 public:
-    YivacyCandidateWord(YivacyAddon *addon,
+    YivacyCandidateWord(const YivacyCandidateList &list,
                         const YivacyCandidateView &candidate,
                         const char *annotation);
 
     void select(fcitx::InputContext *inputContext) const override;
 
+    bool current(fcitx::InputContext *ic) const;
     uint32_t candidateId() const noexcept { return candidateId_; }
     bool actionable() const noexcept { return actionable_; }
     uint32_t attributesMask() const noexcept { return attributesMask_; }
 
 private:
-    YivacyAddon *addon_;
+    const YivacyCandidateList &list_;
     uint32_t candidateId_;
     uint32_t attributesMask_;
     bool actionable_;
@@ -88,9 +91,9 @@ public:
     bool accepts(const QueryTicket &ticket) const noexcept {
         return ticket.session_token == sessionToken_ && ticket.query_seq == querySeq_;
     }
-    bool isComposing() const noexcept { return generation_.has_value(); }
-    uint64_t generation() const noexcept { return generation_.value_or(0); }
+    bool isComposing() const noexcept { return composing_; }
     void renderSnapshot(ffi::Snapshot snapshot);
+    void updateTokenPath();
     void clearUi();
 
     /// Next-character predictions shown while no composition is active.
@@ -113,7 +116,7 @@ private:
     uint64_t engineGeneration_ = 0;
     uint64_t sessionToken_ = 0;
     uint64_t querySeq_ = 0;
-    std::optional<uint64_t> generation_;
+    bool composing_ = false;
     bool nextSingleQuoteClosing_ = false;
     bool nextDoubleQuoteClosing_ = false;
 };
@@ -151,7 +154,6 @@ public:
     bool canActOnCandidates() const noexcept { return learningStore_ != nullptr; }
 
     void selectCandidateById(fcitx::InputContext *ic, uint32_t candidateId);
-    std::string tokenPath(fcitx::InputContext *ic, uint32_t candidateId) const;
     void applyCandidateAction(fcitx::InputContext *ic,
                               uint32_t candidateId,
                               uint32_t action,
@@ -163,7 +165,7 @@ private:
     bool canPredict() const noexcept {
         return engine_ && (rerankerActive_ || learningStore_) && *config_.predictionEnabled;
     }
-    void clearAllPredictionUis();
+    void updatePanelOptions();
     bool predictForContext(fcitx::InputContext *ic, std::string context);
     void clearPredictionUi(fcitx::InputContext *ic);
     void initStatusActions();

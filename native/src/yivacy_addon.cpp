@@ -33,6 +33,14 @@
 
 namespace yivacy {
 
+class YivacyCandidateList final : public fcitx::CommonCandidateList {
+public:
+    YivacyCandidateList(YivacyAddon *owner, uint64_t version) : addon(owner), generation(version) {}
+
+    YivacyAddon *const addon;
+    std::optional<uint64_t> generation; // Empty while the visible rows are stale.
+};
+
 namespace {
 
 #if YIVACY_ENABLE_RERANKER
@@ -73,7 +81,7 @@ uint32_t logicalKey(const fcitx::Key &key) {
     }
 }
 
-template <typename List = fcitx::CommonCandidateList, typename... Args>
+template <typename List, typename... Args>
 std::unique_ptr<List> makeCandidateList(Args &&...args) {
     auto list = std::make_unique<List>(std::forward<Args>(args)...);
     list->setPageSize(kPageSize);
@@ -240,9 +248,7 @@ public:
         : addon_(addon), ic_(ic) {}
 
     bool hasAction(const fcitx::CandidateWord &candidate) const override {
-        const auto *word = actionableWord(candidate);
-        return word && ((addon_->canActOnCandidates() && word->actionable()) ||
-                        !addon_->tokenPath(ic_, word->candidateId()).empty());
+        return actionableWord(candidate) != nullptr;
     }
 
     std::vector<fcitx::CandidateAction>
@@ -253,13 +259,6 @@ public:
         }
         const bool pinned = (word->attributesMask() & YIVACY_CANDIDATE_ATTR_PINNED) != 0;
         std::vector<fcitx::CandidateAction> actions;
-        const auto path = addon_->tokenPath(ic_, word->candidateId());
-        if (!path.empty()) {
-            actions.push_back(makeAction(kTokenPath, "分词路径 · " + path));
-        }
-        if (!addon_->canActOnCandidates() || !word->actionable()) {
-            return actions;
-        }
         actions.push_back(makeAction(kBlock, "屏蔽候选"));
         actions.push_back(makeAction(kPin, pinned ? "取消置顶候选" : "置顶候选"));
         actions.push_back(makeAction(kIncreaseCount, "提高词频"));
@@ -271,22 +270,8 @@ public:
     }
 
     void triggerAction(const fcitx::CandidateWord &candidate, int id) override {
-        if (!ic_) {
-            return;
-        }
         const auto *word = actionableWord(candidate);
         if (!word) {
-            return;
-        }
-        if (id == kTokenPath) {
-            const auto path = addon_->tokenPath(ic_, word->candidateId());
-            if (!path.empty()) {
-                ic_->inputPanel().setAuxUp(fcitx::Text(path));
-                ic_->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
-            }
-            return;
-        }
-        if (!word->actionable()) {
             return;
         }
         uint32_t action = 0;
@@ -325,7 +310,6 @@ private:
         kDeleteUserEntry = 2,
         kIncreaseCount = 3,
         kDecreaseCount = 4,
-        kTokenPath = 5,
     };
     static fcitx::CandidateAction makeAction(int id, const std::string &text) {
         fcitx::CandidateAction action;
@@ -335,11 +319,8 @@ private:
     }
 
     const YivacyCandidateWord *actionableWord(const fcitx::CandidateWord &candidate) const {
-        const auto list = ic_->inputPanel().candidateList();
-        if (!list || list->toActionable() != this) {
-            return nullptr;
-        }
-        return dynamic_cast<const YivacyCandidateWord *>(&candidate);
+        const auto *word = dynamic_cast<const YivacyCandidateWord *>(&candidate);
+        return word && word->actionable() && word->current(ic_) ? word : nullptr;
     }
 
     YivacyAddon *addon_;
@@ -348,11 +329,11 @@ private:
 
 } // namespace
 
-YivacyCandidateWord::YivacyCandidateWord(YivacyAddon *addon,
+YivacyCandidateWord::YivacyCandidateWord(const YivacyCandidateList &list,
                                          const YivacyCandidateView &candidate,
                                          const char *annotation)
     : fcitx::CandidateWord(fcitx::Text(candidate.text ? candidate.text : "")),
-      addon_(addon),
+      list_(list),
       candidateId_(candidate.id),
       attributesMask_(candidate.attributes_mask),
       actionable_(candidate.code && candidate.code[0] != '\0' &&
@@ -363,9 +344,13 @@ YivacyCandidateWord::YivacyCandidateWord(YivacyAddon *addon,
     }
 }
 
+bool YivacyCandidateWord::current(fcitx::InputContext *ic) const {
+    return list_.generation && ic->inputPanel().candidateList().get() == &list_;
+}
+
 void YivacyCandidateWord::select(fcitx::InputContext *inputContext) const {
-    if (addon_ && inputContext) {
-        addon_->selectCandidateById(inputContext, candidateId_);
+    if (inputContext && current(inputContext)) {
+        list_.addon->selectCandidateById(inputContext, candidateId_);
     }
 }
 
@@ -419,7 +404,7 @@ void YivacyState::resetSession() {
 void YivacyState::destroySession() {
     surrounding_ = {};
     ++querySeq_;
-    generation_.reset();
+    composing_ = false;
     session_.reset();
     engineGeneration_ = 0;
     sessionToken_ = 0;
@@ -431,13 +416,24 @@ bool YivacyState::hasPredictions() const {
 }
 
 void YivacyState::clearUi() {
-    generation_.reset();
+    composing_ = false;
     if (!ic_) {
         return;
     }
     ic_->inputPanel().reset();
     ic_->updatePreedit();
     ic_->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+}
+
+void YivacyState::updateTokenPath() {
+    auto &panel = ic_->inputPanel();
+    const auto *list = dynamic_cast<const YivacyCandidateList *>(panel.candidateList().get());
+    if (!*addon_->config().showTokenPath || !list) {
+        panel.setAuxUp(fcitx::Text());
+    } else if (list->generation) {
+        const auto &first = static_cast<const YivacyCandidateWord &>(list->candidateFromAll(0));
+        panel.setAuxUp(fcitx::Text(candidateTokenPath(session_.get(), first.candidateId())));
+    }
 }
 
 void YivacyState::renderSnapshot(ffi::Snapshot snapshot) {
@@ -465,8 +461,8 @@ void YivacyState::renderSnapshot(ffi::Snapshot snapshot) {
         }
         return;
     }
-    generation_ = view->generation;
-    panel.setAuxUp(fcitx::Text());
+    composing_ = true;
+    const bool clientPreedit = ic_->capabilityFlags().test(fcitx::CapabilityFlag::Preedit);
 
     // Core may commit clientPreedit before deactivate() on focus-out.
     // Explicit commits use the engine snapshot, never the display text.
@@ -474,7 +470,7 @@ void YivacyState::renderSnapshot(ffi::Snapshot snapshot) {
                         {fcitx::TextFormatFlag::Underline, fcitx::TextFormatFlag::DontCommit});
     preedit.setCursor(static_cast<int>(view->cursor_utf8_bytes));
 
-    if (ic_->capabilityFlags().test(fcitx::CapabilityFlag::Preedit)) {
+    if (clientPreedit) {
         panel.setClientPreedit(preedit);
         panel.setPreedit(fcitx::Text());
     } else {
@@ -482,23 +478,37 @@ void YivacyState::renderSnapshot(ffi::Snapshot snapshot) {
         panel.setPreedit(preedit);
     }
 
-    if (view->candidate_count == 0) {
+    auto *visible = dynamic_cast<YivacyCandidateList *>(panel.candidateList().get());
+    if (!view->candidates_current) {
+        // A pending query omits rows. Keep the last list visible but inert.
+        if (visible) {
+            visible->generation.reset();
+        }
+    } else if (!view->candidate_count) {
         panel.setCandidateList(nullptr);
-    } else if (view->candidates_changed) {
-        auto list = makeCandidateList();
+        panel.setAuxUp(fcitx::Text());
+    } else if (view->candidates_changed || !visible || !visible->generation) {
+        auto list = makeCandidateList<YivacyCandidateList>(addon_, view->generation);
         list->setCursorKeepInSamePage(true);
         for (size_t i = 0; i < view->candidate_count; ++i) {
             const auto &candidate = view->candidates[i];
             const auto comment = formatCandidateComment(candidate, *addon_->config().candidateTags);
-            list->append<YivacyCandidateWord>(addon_, candidate, comment.c_str());
+            list->append<YivacyCandidateWord>(*list, candidate, comment.c_str());
         }
         list->setGlobalCursorIndex(0);
-        list->setActionableImpl(std::make_unique<YivacyActionableCandidateList>(addon_, ic_));
+        if (addon_->canActOnCandidates()) {
+            list->setActionableImpl(std::make_unique<YivacyActionableCandidateList>(addon_, ic_));
+        }
         panel.setCandidateList(std::move(list));
+        updateTokenPath();
+    } else {
+        visible->generation = view->generation;
     }
 
     ic_->updatePreedit();
-    ic_->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+    if (view->candidates_current || !clientPreedit) {
+        ic_->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+    }
 }
 
 YivacyAddon::YivacyAddon(fcitx::Instance *instance)
@@ -870,13 +880,16 @@ void YivacyAddon::toggleOption(BoolTooltipOption &option, bool checkEngine) {
     saveConfigAndApply(checkEngine);
 }
 
-void YivacyAddon::clearAllPredictionUis() {
+void YivacyAddon::updatePanelOptions() {
     if (!instance_) {
         return;
     }
     instance_->inputContextManager().foreach([this](fcitx::InputContext *ic) {
         if (auto *state = ic->propertyFor(&factory_)) {
-            if (state->hasPredictions() && !state->isComposing()) {
+            if (state->isComposing()) {
+                state->updateTokenPath();
+                ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+            } else if (!*config_.predictionEnabled && state->hasPredictions()) {
                 state->clearUi();
             }
         }
@@ -898,9 +911,7 @@ void YivacyAddon::applyConfig(bool checkEngine) {
     if (checkEngine) {
         reloadIfDataChanged();
     }
-    if (!*config_.predictionEnabled) {
-        clearAllPredictionUis();
-    }
+    updatePanelOptions();
     updateActionStates();
 }
 
@@ -1041,12 +1052,6 @@ void YivacyState::commitExternal(const std::string &text) {
     ic_->commitString(text);
 }
 
-std::string YivacyAddon::tokenPath(fcitx::InputContext *ic, uint32_t candidateId) const {
-    auto *state = ic->propertyFor(&factory_);
-    return state && state->session() ? candidateTokenPath(state->session(), candidateId)
-                                     : std::string{};
-}
-
 void YivacyAddon::applyCandidateAction(fcitx::InputContext *ic,
                                        uint32_t candidateId,
                                        uint32_t action,
@@ -1178,7 +1183,10 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
         }
     }
 
-    auto *list = composing ? dynamic_cast<fcitx::CommonCandidateList *>(candidateList.get()) : nullptr;
+    auto *list = dynamic_cast<YivacyCandidateList *>(candidateList.get());
+    if (list && !list->generation) {
+        list = nullptr;
+    }
     if (composing && navigateCandidates(key, list)) {
         ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
         keyEvent.filterAndAccept();
@@ -1192,7 +1200,7 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
     }
     event.page_len = kPageSize;
     if (list) {
-        event.generation = state->generation();
+        event.generation = *list->generation;
         event.page_start = list->currentPage() * kPageSize;
         event.selected_index = std::max(0, list->cursorIndex());
     }

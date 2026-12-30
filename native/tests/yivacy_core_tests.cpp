@@ -303,7 +303,7 @@ int testCorePinyinAndPartialSelection(const std::string &dictPath) {
     bool found = false;
     const auto id = findCandidateIdByText(snap.get(), "你好", &found);
     REQUIRE(found);
-    REQUIRE(yivacy::candidateTokenPath(session.get(), id) == "你好（ni hao）");
+    REQUIRE(yivacy::candidateTokenPath(session.get(), id) == "nihao");
     REQUIRE(yivacy::candidateTokenPath(session.get(), UINT32_MAX).empty());
 
     auto afterBreak = ffi::apply(session.get(), {YIVACY_SESSION_OP_BREAK_CONTEXT});
@@ -327,7 +327,14 @@ int testCorePinyinAndPartialSelection(const std::string &dictPath) {
     REQUIRE(snap != nullptr);
     const auto sentenceId = findCandidateIdByText(snap.get(), "你好今天", &found);
     REQUIRE(found);
-    REQUIRE(yivacy::candidateTokenPath(session.get(), sentenceId) == "你好（ni hao） / 今天（jin tian）");
+    REQUIRE(yivacy::candidateTokenPath(session.get(), sentenceId) == "nihao'jintian");
+    REQUIRE(resetSession(session.get()) == YIVACY_OK);
+
+    REQUIRE(insertText(session.get(), "jintiantianqinihao") == YIVACY_OK);
+    snap = refreshSync(session.get());
+    REQUIRE(snap && yivacy_snapshot_view(snap.get())->candidate_count > 0);
+    const auto firstId = yivacy_snapshot_view(snap.get())->candidates[0].id;
+    REQUIRE(yivacy::candidateTokenPath(session.get(), firstId) == "jintian'tianqi'nihao");
     REQUIRE(resetSession(session.get()) == YIVACY_OK);
 
     // 2. Abbreviation: nh -> 你好
@@ -335,6 +342,8 @@ int testCorePinyinAndPartialSelection(const std::string &dictPath) {
     snap = refreshSync(session.get());
     REQUIRE(snap != nullptr);
     REQUIRE(snapshotHasCandidateText(snap.get(), "你好"));
+    const auto abbreviatedId = findCandidateIdByText(snap.get(), "你好", &found);
+    REQUIRE(found && yivacy::candidateTokenPath(session.get(), abbreviatedId) == "nihao");
     REQUIRE(resetSession(session.get()) == YIVACY_OK);
 
     // 3. Spelling correction: nihoa -> 你好
@@ -563,9 +572,13 @@ int testAsyncWorkerCancellation(const std::string &dictPath) {
 
     // Cursor moves retain the pending query. Space resolves it synchronously.
     auto pending = ffi::apply(session.get(), {YIVACY_SESSION_OP_EDIT_INSERT_TEXT, 0, 0, "shijie"});
-    REQUIRE(pending.query);
+    REQUIRE(pending.query && pending.snapshot);
+    const auto *editing = yivacy_snapshot_view(pending.snapshot.get());
+    REQUIRE(!editing->candidates_current && editing->candidate_count == 0);
+    REQUIRE(std::string_view(editing->preedit) == "nihaoshijie");
     auto cursor = ffi::route(session.get(), {YIVACY_KEY_LEFT});
     REQUIRE(cursor.snapshot && !cursor.query);
+    REQUIRE(!yivacy_snapshot_view(cursor.snapshot.get())->candidates_current);
     REQUIRE(!ffi::route(session.get(), {YIVACY_KEY_END}).query);
     auto selected = ffi::route(session.get(), {' ', 0, 0, 9, 0});
     REQUIRE(selected.consumed && selected.snapshot && !selected.query);
@@ -1025,12 +1038,16 @@ int testCandidateActionsAndPredictions(const std::string &dictPath) {
         for (int i = 0; i < 2; ++i) {
             auto pin = ffi::candidate_action(session.get(), niHaoId, YIVACY_CANDIDATE_ACTION_PIN);
             REQUIRE(pin.status == YIVACY_OK && pin.snapshot && pin.query);
-            REQUIRE(yivacy_snapshot_view(pin.snapshot.get())->candidate_count == 0);
+            // An intermediate empty projection must not clear the displayed rows.
+            const auto *pending = yivacy_snapshot_view(pin.snapshot.get());
+            REQUIRE(!pending->candidates_current && pending->candidate_count == 0);
+            REQUIRE(snapshotHasCandidateText(snap.get(), "你好"));
             auto result = ffi::run(std::move(pin.query));
             REQUIRE(result.status == YIVACY_OK && result.value);
             auto published = ffi::publish(session.get(), std::move(result.value));
             REQUIRE(published.status == YIVACY_OK && published.value);
             snap = std::move(published.value);
+            REQUIRE(yivacy_snapshot_view(snap.get())->candidates_current);
             REQUIRE(snapshotHasCandidateText(snap.get(), "你好"));
             REQUIRE(candidateHasAttribute(snap.get(), "你好", YIVACY_CANDIDATE_ATTR_PINNED) ==
                     (i == 0));
