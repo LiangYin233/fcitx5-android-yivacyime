@@ -117,6 +117,7 @@ private:
     uint64_t sessionToken_ = 0;
     uint64_t querySeq_ = 0;
     bool composing_ = false;
+    bool privateInput_ = false;
     bool nextSingleQuoteClosing_ = false;
     bool nextDoubleQuoteClosing_ = false;
 };
@@ -219,6 +220,7 @@ private:
     std::unique_ptr<fcitx::SimpleAction> punctuationAction_;
     std::vector<fcitx::ScopedConnection> actionConnections_;
     std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> surroundingTextConn_;
+    std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> capabilityConn_;
     OpenCCProfileOption lastTraditionalProfile_ = OpenCCProfileOption::S2T;
     std::optional<EngineConfigSnapshot> loadedEngine_;
 };

@@ -363,7 +363,9 @@ YivacySession *YivacyState::ensureSession() {
     if (!addon_ || !addon_->engineHandle()) {
         return nullptr;
     }
-    if (session_ && engineGeneration_ == addon_->engineGeneration()) {
+    const bool privateInput = ic_->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive);
+    if (session_ && engineGeneration_ == addon_->engineGeneration() &&
+        privateInput_ == privateInput) {
         return session_.get();
     }
     if (session_) {
@@ -371,11 +373,15 @@ YivacySession *YivacyState::ensureSession() {
     }
     destroySession();
     auto [rc, session] = ffi::new_session(addon_->engineHandle());
+    if (rc == YIVACY_OK && privateInput) {
+        rc = yivacy_session_set_capabilities(session.get(), 0);
+    }
     if (rc != YIVACY_OK) {
-        FCITX_ERROR() << "yivacy_session_new failed: " << formatFfiError(rc);
+        FCITX_ERROR() << "yivacy session initialization failed: " << formatFfiError(rc);
         return nullptr;
     }
     session_ = std::move(session);
+    privateInput_ = privateInput;
     engineGeneration_ = addon_->engineGeneration();
     sessionToken_ = nextSessionToken();
     querySeq_ = 0;
@@ -405,6 +411,8 @@ void YivacyState::destroySession() {
     surrounding_ = {};
     ++querySeq_;
     composing_ = false;
+    privateInput_ = false;
+    nextSingleQuoteClosing_ = nextDoubleQuoteClosing_ = false;
     session_.reset();
     engineGeneration_ = 0;
     sessionToken_ = 0;
@@ -444,11 +452,9 @@ void YivacyState::renderSnapshot(ffi::Snapshot snapshot) {
     std::string predictionContext;
     if (view->committed.has_commit) {
         const auto flags = ic_->capabilityFlags();
-        if (!flags.testAny(fcitx::CapabilityFlag::PasswordOrSensitive) &&
-            flags.test(fcitx::CapabilityFlag::SurroundingText)) {
-            predictionContext = surrounding_.committed(view->committed.text);
-        } else {
-            predictionContext = view->committed.text;
+        if (!privateInput_) {
+            predictionContext = flags.test(fcitx::CapabilityFlag::SurroundingText)
+                ? surrounding_.committed(view->committed.text) : view->committed.text;
         }
         ic_->commitString(view->committed.text);
     }
@@ -496,7 +502,7 @@ void YivacyState::renderSnapshot(ffi::Snapshot snapshot) {
             list->append<YivacyCandidateWord>(*list, candidate, comment.c_str());
         }
         list->setGlobalCursorIndex(0);
-        if (addon_->canActOnCandidates()) {
+        if (!privateInput_ && addon_->canActOnCandidates()) {
             list->setActionableImpl(std::make_unique<YivacyActionableCandidateList>(addon_, ic_));
         }
         panel.setCandidateList(std::move(list));
@@ -528,6 +534,22 @@ YivacyAddon::YivacyAddon(fcitx::Instance *instance)
 
     if (instance_) {
         instance_->inputContextManager().registerProperty("yivacyState", &factory_);
+        capabilityConn_ = instance_->watchEvent<fcitx::EventType::InputContextCapabilityChanged>(
+            fcitx::EventWatcherPhase::PreInputMethod, [this](fcitx::CapabilityChangedEvent &event) {
+                constexpr auto mask = fcitx::CapabilityFlag::PasswordOrSensitive;
+                if (event.oldFlags().testAny(mask) == event.newFlags().testAny(mask)) {
+                    return;
+                }
+                auto *ic = event.inputContext();
+                if (auto *state = ic->propertyFor(&factory_); state && state->session()) {
+                    // The editor capability change is a field boundary. Drop the
+                    // old session; recreation uses the new capabilities.
+                    state->destroySession();
+                    if (isCurrentEngineFor(ic)) {
+                        state->clearUi();
+                    }
+                }
+            });
         surroundingTextConn_ =
             instance_->watchEvent<fcitx::EventType::InputContextSurroundingTextUpdated>(
                 fcitx::EventWatcherPhase::Default,
@@ -544,6 +566,7 @@ YivacyAddon::~YivacyAddon() {
     if (alive_) {
         alive_->store(false, std::memory_order_release);
     }
+    capabilityConn_.reset();
     surroundingTextConn_.reset();
     actionConnections_.clear();
     if (openccAction_) {
@@ -1027,12 +1050,7 @@ void YivacyState::syncSurroundingText() {
         return;
     }
     const auto flags = ic_->capabilityFlags();
-    if (flags.testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
-        surrounding_ = {};
-        breakContext(session);
-        return;
-    }
-    if (!flags.test(fcitx::CapabilityFlag::SurroundingText)) {
+    if (privateInput_ || !flags.test(fcitx::CapabilityFlag::SurroundingText)) {
         return;
     }
     const auto &text = ic_->surroundingText();
@@ -1074,7 +1092,7 @@ void YivacyAddon::requestPredictions(fcitx::InputContext *ic, std::string contex
 }
 
 void YivacyAddon::selectPrediction(fcitx::InputContext *ic, const fcitx::CandidateWord &word) {
-    if (!ic || !canPredict()) {
+    if (!ic || !canPredict() || ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
         return;
     }
     auto *state = ic->propertyFor(&factory_);
@@ -1106,7 +1124,11 @@ bool YivacyAddon::predictForContext(fcitx::InputContext *ic, std::string context
     if (!canPredict() || context.empty()) {
         return false;
     }
-    auto [rc, prediction] = ffi::predict(engine_.get(), context.c_str(), 5);
+    auto *state = ic->propertyFor(&factory_);
+    if (!state || !state->session()) {
+        return false;
+    }
+    auto [rc, prediction] = ffi::predict(state->session(), context.c_str(), 5);
     if (rc != YIVACY_OK) {
         return false;
     }

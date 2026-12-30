@@ -651,6 +651,91 @@ std::string readFile(const std::filesystem::path &path) {
     return {std::istreambuf_iterator<char>(file), {}};
 }
 
+int testPrivateInput(const std::string &dictPath) {
+    namespace fs = std::filesystem;
+    const auto tmp = fs::temp_directory_path() / ("yivacy-private-input-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    REQUIRE(fs::create_directory(tmp));
+    {
+        auto store = yivacy::openLearningStore((tmp / "user.db").string());
+        REQUIRE(store);
+        yivacy::EngineOpenSpec spec;
+        spec.dictionary_path = dictPath;
+        spec.learning_store = store.get();
+        spec.params.learning_enabled = true;
+        spec.params.reranker_enabled = false; // make learned bigrams the only prediction source
+        auto opened = yivacy::openYivacyEngine(spec);
+        REQUIRE(opened.engine);
+        auto [a, normal] = ffi::new_session(opened.engine.get());
+        auto [b, field] = ffi::new_session(opened.engine.get());
+        REQUIRE(a == YIVACY_OK && b == YIVACY_OK);
+        auto commit = [](YivacySession *s, const char *code, const char *text) -> int {
+            REQUIRE(insertText(s, code) == YIVACY_OK);
+            auto rows = refreshSync(s);
+            bool found = false;
+            const auto id = findCandidateIdByText(rows.get(), text, &found);
+            REQUIRE(found);
+            auto update = ffi::apply(s, {YIVACY_SESSION_OP_COMMIT_CANDIDATE, 0, id});
+            REQUIRE(update.status == YIVACY_OK && update.snapshot);
+            const auto &committed = yivacy_snapshot_view(update.snapshot.get())->committed;
+            REQUIRE(committed.has_commit && std::string(committed.text) == text);
+            return 0;
+        };
+        REQUIRE(commit(normal.get(), "nihao", "你好") == 0);
+        REQUIRE(commit(normal.get(), "shijie", "世界") == 0);
+        REQUIRE(yivacy_learning_store_flush(store.get()) == YIVACY_OK);
+        std::string before, after;
+        REQUIRE(learningStoreExec(store.get(), R"({"op":"export"})", &before) == YIVACY_OK);
+        auto prediction = ffi::predict(normal.get(), "你好", 5);
+        REQUIRE(prediction.status == YIVACY_OK && yivacy_prediction_view(prediction.value.get())->count == 1);
+        REQUIRE(std::string(yivacy_prediction_view(prediction.value.get())->predictions[0].text) == "世界");
+
+        REQUIRE(yivacy_session_set_capabilities(field.get(), 0x80000000u) == YIVACY_ERR_INVALID_INPUT);
+        prediction = ffi::predict(field.get(), "你好", 5);
+        REQUIRE(prediction.status == YIVACY_OK && yivacy_prediction_view(prediction.value.get())->count == 1);
+        REQUIRE(yivacy_session_set_capabilities(field.get(),
+            YIVACY_SESSION_CAP_LEARNING | YIVACY_SESSION_CAP_PREDICTION) == YIVACY_OK);
+        prediction = ffi::predict(field.get(), "你好", 5);
+        REQUIRE(prediction.status == YIVACY_OK && yivacy_prediction_view(prediction.value.get())->count == 1);
+        REQUIRE(yivacy_session_set_capabilities(field.get(),
+            YIVACY_SESSION_CAP_CONTEXT | YIVACY_SESSION_CAP_PREDICTION) == YIVACY_OK);
+        prediction = ffi::predict(field.get(), "你好", 5);
+        REQUIRE(prediction.status == YIVACY_ERR_UNSUPPORTED_PACK);
+        REQUIRE(yivacy_session_set_capabilities(field.get(),
+            YIVACY_SESSION_CAP_CONTEXT | YIVACY_SESSION_CAP_LEARNING) == YIVACY_OK);
+        prediction = ffi::predict(field.get(), "你好", 5);
+        REQUIRE(prediction.status == YIVACY_OK && yivacy_prediction_view(prediction.value.get())->count == 0);
+
+        REQUIRE(insertText(field.get(), "ni") == YIVACY_OK);
+        REQUIRE(yivacy_session_set_capabilities(field.get(), 0) == YIVACY_OK);
+        REQUIRE(resetSession(field.get()) == YIVACY_OK);
+        REQUIRE(yivacy::interruptText(yivacy::InterruptCommitOption::Pinyin, field.get()).empty());
+        REQUIRE(yivacy_session_set_left_context(field.get(), "你好", YIVACY_LEFT_CONTEXT_PROVIDED) == YIVACY_OK);
+        REQUIRE(commit(field.get(), "nihao", "你好") == 0);
+        REQUIRE(commit(field.get(), "shijie", "世界") == 0);
+        REQUIRE(commit(field.get(), "tianqi", "天气") == 0);
+        // A private prediction must be empty even if a stored pair exists.
+        prediction = ffi::predict(field.get(), "你好", 5);
+        REQUIRE(prediction.status == YIVACY_OK && yivacy_prediction_view(prediction.value.get())->count == 0);
+        REQUIRE(yivacy_learning_store_flush(store.get()) == YIVACY_OK);
+        REQUIRE(learningStoreExec(store.get(), R"({"op":"export"})", &after) == YIVACY_OK);
+        REQUIRE(before == after); // all entries, frequencies, bigrams and overrides unchanged
+
+        REQUIRE(yivacy_session_set_capabilities(field.get(), YIVACY_SESSION_CAP_ALL) == YIVACY_OK);
+        REQUIRE(resetSession(field.get()) == YIVACY_OK);
+        REQUIRE(commit(field.get(), "jintian", "今天") == 0);
+        REQUIRE(yivacy_learning_store_flush(store.get()) == YIVACY_OK);
+        REQUIRE(learningStoreExec(store.get(), R"({"op":"export"})", &after) == YIVACY_OK);
+        REQUIRE(before != after);
+        prediction = ffi::predict(field.get(), "天气", 5);
+        REQUIRE(prediction.status == YIVACY_OK && yivacy_prediction_view(prediction.value.get())->count == 0);
+        prediction = ffi::predict(normal.get(), "你好", 5);
+        REQUIRE(prediction.status == YIVACY_OK && yivacy_prediction_view(prediction.value.get())->count == 1);
+    }
+    fs::remove_all(tmp);
+    return 0;
+}
+
 int testAtomicPendingUserDbReplacement() {
     namespace fs = std::filesystem;
     const auto root = fs::temp_directory_path() / "yivacy-atomic-user-db-test";
@@ -1210,6 +1295,8 @@ int main() {
 #endif
 
 #if YIVACY_ENABLE_LEARNING_STORE
+    if (testPrivateInput(dictPath) != 0) return 1;
+    std::cout << "[PASS] testPrivateInput\n";
     if (testAtomicPendingUserDbReplacement() != 0) return 1;
     std::cout << "[PASS] testAtomicPendingUserDbReplacement\n";
 
