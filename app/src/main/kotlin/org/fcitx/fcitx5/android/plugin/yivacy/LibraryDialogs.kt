@@ -3,6 +3,7 @@ package org.fcitx.fcitx5.android.plugin.yivacy
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Build
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -57,6 +58,8 @@ internal fun LibraryDialogs(
     onDismissNotice: () -> Unit,
     onAuthorize: () -> Unit,
     onRetryTree: () -> Unit,
+    onRetrySync: ((() -> Notice)?) -> Unit,
+    onReplace: (List<Uri>) -> Unit,
 ) {
     if (progress != null) {
         Dialog(
@@ -87,7 +90,7 @@ internal fun LibraryDialogs(
             confirmation.onConfirm()
         }
     } else if (notice != null) {
-        NoticeDialog(snackbarHostState, notice, onDismissNotice, onAuthorize, onRetryTree)
+        NoticeDialog(snackbarHostState, notice, onDismissNotice, onAuthorize, onRetryTree, onRetrySync, onReplace)
     }
 }
 
@@ -144,9 +147,31 @@ private fun NoticeDialog(
     onDismiss: () -> Unit,
     onAuthorize: () -> Unit,
     onRetryTree: () -> Unit,
+    onRetrySync: ((() -> Notice)?) -> Unit,
+    onReplace: (List<Uri>) -> Unit,
 ) {
     val context = LocalContext.current
     when (notice) {
+        is Notice.Replace -> MessageDialog(
+            "替换当前词库？", notice.message, onDismiss, "确认替换", "取消",
+        ) {
+            onDismiss()
+            onReplace(notice.uris)
+        }
+        is Notice.SyncFailed -> AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("同步到 Fcitx5 失败") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    ErrorDetails(notice.message, notice.detail)
+                    TextButton(onClick = { onDismiss(); onAuthorize() }) { Text("重新授权数据目录") }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { onDismiss(); onRetrySync(notice.retry) }) { Text("重试同步") }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        )
         is Notice.Toast -> LaunchedEffect(notice) {
             snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(notice.message)
@@ -155,7 +180,11 @@ private fun NoticeDialog(
         is Notice.Error -> AlertDialog(
             onDismissRequest = onDismiss,
             title = { Text(notice.title) },
-            text = { Text(notice.detail.ifEmpty { "未知错误" }, Modifier.verticalScroll(rememberScrollState())) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    ErrorDetails(notice.summary, notice.detail)
+                }
+            },
             confirmButton = { TextButton(onClick = onDismiss) { Text("确定") } },
             dismissButton = {
                 TextButton(onClick = {
@@ -190,6 +219,20 @@ private fun NoticeDialog(
             onRetryTree()
         }
     }
+}
+
+@Composable
+private fun ErrorDetails(summary: String?, detail: String) {
+    if (summary == null) {
+        Text(detail)
+        return
+    }
+    var expanded by rememberSaveable(detail) { mutableStateOf(false) }
+    Text(summary)
+    TextButton(onClick = { expanded = !expanded }) {
+        Text(if (expanded) "收起详情" else "查看错误详情")
+    }
+    if (expanded) Text(detail, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable

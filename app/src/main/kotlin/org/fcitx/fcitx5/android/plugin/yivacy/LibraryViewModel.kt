@@ -19,7 +19,16 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 internal class LibraryViewModel(application: Application) : ViewModel() {
-    private val repository = LibraryRepository(application)
+    private val repository = LibraryRepository(application) { stage ->
+        viewModelScope.launch { progress = stage }
+    }
+
+    var loadFailed by mutableStateOf(false)
+        private set
+    var readingPage by mutableStateOf(false)
+        private set
+    var pageFailed by mutableStateOf(false)
+        private set
 
     var library by mutableStateOf<LibraryState?>(null)
         private set
@@ -35,6 +44,7 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
 
     fun refresh(showToastOnDone: Boolean = false) {
         if (progress != null) return
+        loadFailed = false
         val query = beginRequest()
         val id = requestId
         viewModelScope.launch {
@@ -47,9 +57,12 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
                 }
                 applySnapshot(state)
                 if (showToastOnDone) {
-                    notice = Notice.Toast("已从本地与 Fcitx5 刷新状态")
+                    notice = Notice.Toast(if (state.authorized) "已刷新本地与 Fcitx5 状态" else "已刷新本地状态")
                 }
             } catch (error: Throwable) {
+                loadFailed = library == null
+                if (readingPage) pageFailed = true
+                readingPage = false
                 showFailure("读取词库与模型状态失败", error)
             }
         }
@@ -62,6 +75,8 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
             query.bigrams.search != userDictQuery.bigrams.search
         userDictQuery = query
         beginRequest()
+        readingPage = true
+        pageFailed = false
         pageRead = viewModelScope.launch {
             try {
                 if (searchChanged) delay(250)
@@ -69,6 +84,9 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
                 val state = library ?: return@launch
                 applySnapshot(state.copy(userDictionary = dictionary))
             } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                readingPage = false
+                pageFailed = true
                 showFailure("读取用户词典失败", error)
             }
         }
@@ -80,8 +98,12 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
         return userDictQuery
     }
 
-    fun importDictionaries(uris: List<Uri>) = perform("正在导入并处理词库…", "导入词库失败") {
-        repository.importDictionaries(uris)
+    fun retrySync(retry: (() -> Notice)? = null) = perform("正在重试同步…", "重试同步失败", pullRemoteUserDb = true) {
+        retry?.invoke() ?: repository.retrySync()
+    }
+
+    fun importDictionaries(uris: List<Uri>, confirmed: Boolean = false) = perform("正在导入并处理词库…", "导入词库失败") {
+        repository.importDictionaries(uris, confirmed)
     }
 
     fun importOctagram(uri: Uri) = perform("正在导入 Octagram 模型…", "导入模型失败") {
@@ -116,7 +138,7 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
         repository.userDictionary.exportUserData(uri)
     }
 
-    fun importUserData(uri: Uri) = perform("正在合并用户数据备份…", "恢复用户数据失败") {
+    fun importUserData(uri: Uri) = perform("正在合并用户数据备份…", "合并用户数据失败") {
         repository.userDictionary.importUserData(uri)
     }
 
@@ -157,6 +179,9 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
     }
 
     private fun applySnapshot(state: LibraryState) {
+        readingPage = false
+        pageFailed = false
+        loadFailed = false
         library = state
         userDictQuery = userDictQuery.copy(
             permanent = userDictQuery.permanent.copy(page = state.userDictionary.permanentPage.pageIndex),
@@ -184,13 +209,18 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
                         failureNotice(failureTitle, error)
                     }
                     try {
-                        result to repository.readState(pullRemoteUserDb, query)
+                        result to repository.readState(pullRemoteUserDb || result is Notice.SyncFailed, query)
                     } catch (error: Throwable) {
                         val refreshError = failureNotice("读取词库与模型状态失败", error)
-                        (if (result is Notice.Error) result else refreshError) to null
+                        (if (result is Notice.Error || result is Notice.SyncFailed) result else refreshError) to null
                     }
                 }
                 if (snapshot != null) applySnapshot(snapshot)
+                else {
+                    loadFailed = library == null
+                    pageFailed = true
+                    readingPage = false
+                }
                 notice = result
             } finally {
                 progress = null
@@ -213,7 +243,11 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
                 cause.message?.takeIf(String::isNotEmpty)?.let { append("：").append(it) }
             }
         }
-        return Notice.Error(title, detail)
+        return Notice.Error(title, detail, when (error) {
+            is SecurityException -> "无法访问所选文件或目录，请重新选择并授予访问权限。"
+            is java.io.IOException -> "无法读写数据，请检查文件是否可用以及设备剩余空间。"
+            else -> "操作未完成，请重试。若问题持续，可复制错误详情反馈。"
+        })
     }
 
     private companion object {

@@ -1,5 +1,7 @@
 package org.fcitx.fcitx5.android.plugin.yivacy
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,6 +53,8 @@ internal fun DictionaryManagementScreen(
     library: LibraryState?,
     onAuthorize: () -> Unit,
     onOpenFcitx: () -> Unit,
+    onSync: () -> Unit,
+    active: Boolean,
     onImport: () -> Unit,
     onRebuild: () -> Unit,
     onExport: () -> Unit,
@@ -65,116 +68,136 @@ internal fun DictionaryManagementScreen(
     val files = library?.dictionaries.orEmpty()
     var selectedFiles by remember(files) { mutableStateOf<Set<String>?>(null) }
     val selection = selectedFiles
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 24.dp),
-    ) {
-        item(key = "summary") {
-            LibrarySummary(library, onAuthorize, onOpenFcitx)
+    BackHandler(enabled = active && selection != null) { selectedFiles = null }
+    Column(Modifier.fillMaxSize()) {
+        if (selection != null) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("已选 ${selection.size} 项", style = MaterialTheme.typography.titleMedium)
+                TextButton(onClick = { selectedFiles = null }) { Text("取消多选") }
+                TextButton(
+                    enabled = selection.isNotEmpty(),
+                    onClick = { onRemove(files.filter { it.fileName in selection }) },
+                    colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) { Text("移除所选") }
+            }
+            HorizontalDivider()
         }
-        if (library == null) return@LazyColumn
+        ScrollableList(
+            state = rememberLazyListState(),
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 72.dp),
+        ) {
+            item(key = "summary") {
+                if (selection == null) LibrarySummary(library, onAuthorize, onOpenFcitx, onImport, onSync)
+            }
+            if (library == null) return@ScrollableList
 
-        // A generated zero-row cache is kept for pending sync, not shown as a precompiled import.
-        val hasStandaloneBin = library.hasCompiledBin && (library.directBin != null || library.totalRows != 0L)
-        if (files.isEmpty() && !hasStandaloneBin) {
-            item(key = "empty") { EmptyLibrary(onImport, onShowGuide) }
-        } else {
-            item(key = "header") {
-                if (selection != null) {
-                    SectionHeading("已选 ${selection.size} 项") {
-                        TextButton(onClick = { selectedFiles = null }) { Text("取消多选") }
-                        TextButton(
-                            enabled = selection.isNotEmpty(),
-                            onClick = { onRemove(files.filter { it.fileName in selection }) },
-                        ) { Text("移除所选") }
-                    }
-                } else SectionHeading("主词库") {
-                    IconButton(onClick = onImport) {
-                        Icon(Icons.Default.Add, contentDescription = "导入词库")
-                    }
-                    FileActions("主词库操作", "清空词库", {
-                        if (files.isEmpty()) onClear() else onRemove(files)
-                    }) { dismiss ->
-                        if (files.isNotEmpty()) {
-                            DropdownMenuItem(
-                                text = { Text("多选移除") },
-                                onClick = {
-                                    dismiss()
-                                    selectedFiles = emptySet()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("重新生成") },
-                                onClick = {
-                                    dismiss()
-                                    onRebuild()
-                                },
-                            )
-                        }
-                        if (library.hasCompiledBin) {
-                            DropdownMenuItem(
-                                text = { Text("导出词库") },
-                                onClick = {
-                                    dismiss()
-                                    onExport()
-                                },
-                            )
+            // A generated zero-row cache is kept for pending sync, not shown as a precompiled import.
+            val hasStandaloneBin = library.hasCompiledBin && (library.directBin != null || library.totalRows != 0L)
+            if (files.isEmpty() && !hasStandaloneBin) {
+                item(key = "empty") { EmptyLibrary(onImport, onShowGuide) }
+            } else {
+                item(key = "header") {
+                    if (selection == null) SectionHeading("主词库") {
+                        FileActions("主词库操作", "清空词库", {
+                            if (files.isEmpty()) onClear() else onRemove(files)
+                        }) { dismiss ->
+                            if (files.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text("多选移除") },
+                                    onClick = {
+                                        dismiss()
+                                        selectedFiles = emptySet()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("重新生成") },
+                                    onClick = {
+                                        dismiss()
+                                        onRebuild()
+                                    },
+                                )
+                            }
+                            if (library.hasCompiledBin) {
+                                DropdownMenuItem(
+                                    text = { Text("导出词库") },
+                                    onClick = {
+                                        dismiss()
+                                        onExport()
+                                    },
+                                )
+                            }
                         }
                     }
                 }
-            }
-            itemsIndexed(files, key = { _, file -> "file:${file.fileName}" }) { index, file ->
-                val top = if (index == 0) 20.dp else 0.dp
-                val bottom = if (index == files.lastIndex) 20.dp else 0.dp
-                Surface(
-                    shape = RoundedCornerShape(top, top, bottom, bottom),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                ) {
-                    Column {
-                        if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                        val checked = selection?.contains(file.fileName) == true
-                        DictionaryFile(
-                            file,
-                            onRemove = { onRemove(listOf(file)) },
-                            checked = checked,
-                            onToggle = selection?.let {
-                                {
-                                    selectedFiles = selectedFiles?.let { current ->
-                                        if (file.fileName in current) current - file.fileName else current + file.fileName
+                itemsIndexed(files, key = { _, file -> "file:${file.fileName}" }) { index, file ->
+                    val top = if (index == 0) 20.dp else 0.dp
+                    val bottom = if (index == files.lastIndex) 20.dp else 0.dp
+                    Surface(
+                        shape = RoundedCornerShape(top, top, bottom, bottom),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ) {
+                        Column {
+                            if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                            val checked = selection?.contains(file.fileName) == true
+                            DictionaryFile(
+                                file,
+                                onRemove = { onRemove(listOf(file)) },
+                                checked = checked,
+                                onToggle = selection?.let {
+                                    {
+                                        selectedFiles = selectedFiles?.let { current ->
+                                            if (file.fileName in current) current - file.fileName else current + file.fileName
+                                        }
                                     }
-                                }
-                            },
-                        )
+                                },
+                            )
+                        }
                     }
                 }
-            }
-            if (files.isEmpty()) {
-                item(key = "compiled") {
-                    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                        val bin = library.directBin
-                        if (bin != null) {
-                            DictionaryFile(bin)
-                        } else {
-                            Text(DICTIONARY_NAME, Modifier.fillMaxWidth().padding(16.dp))
+                if (files.isEmpty()) {
+                    item(key = "compiled") {
+                        Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                            val bin = library.directBin
+                            if (bin != null) {
+                                DictionaryFile(bin)
+                            } else {
+                                Text(DICTIONARY_NAME, Modifier.fillMaxWidth().padding(16.dp))
+                            }
                         }
                     }
                 }
             }
-        }
-        item(key = "model") {
-            ModelSection(library.octagram, onImportModel, onExportModel, onRemoveModel)
+            if (selection == null) item(key = "model") {
+                ModelSection(library.octagram, onImportModel, onExportModel, onRemoveModel)
+            }
         }
     }
 }
 
 @Composable
-private fun LibrarySummary(library: LibraryState?, onAuthorize: () -> Unit, onOpenFcitx: () -> Unit) {
+private fun LibrarySummary(
+    library: LibraryState?,
+    onAuthorize: () -> Unit,
+    onOpenFcitx: () -> Unit,
+    onImport: () -> Unit,
+    onSync: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (library?.authorized == true) colors.primaryContainer else colors.secondaryContainer,
+            containerColor = when {
+                library?.syncStatus == ResourceSync.Failed -> colors.errorContainer
+                else -> colors.surfaceContainerLow
+            },
         ),
     ) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -185,10 +208,16 @@ private fun LibrarySummary(library: LibraryState?, onAuthorize: () -> Unit, onOp
                 }
                 return@Column
             }
+            val status = library.syncStatus
+            val synced = library.authorized && status == ResourceSync.Synced
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(if (library.authorized) Icons.Default.CheckCircle else Icons.Default.Info, null)
+                Icon(if (synced) Icons.Default.CheckCircle else Icons.Default.Info, null)
                 Text(
-                    if (library.authorized) "已授权 Fcitx5 数据目录" else "尚未授权 Fcitx5 数据目录",
+                    when {
+                        !library.authorized -> "尚未连接 Fcitx5"
+                        status == ResourceSync.Empty -> "已连接 Fcitx5，等待导入词库"
+                        else -> "词库与模型 · ${status.label}"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                 )
             }
@@ -205,13 +234,21 @@ private fun LibrarySummary(library: LibraryState?, onAuthorize: () -> Unit, onOp
             }
             if (!library.authorized) {
                 Text(
-                    "授权后可自动同步词库和模型。",
+                    if (status == ResourceSync.Empty) "授权后自动同步词库和模型。" else "本地文件已保存，授权后同步至 Fcitx5。",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!library.authorized) {
                     Button(onClick = onAuthorize) { Text("授权数据目录") }
+                }
+                if (library.authorized && status != ResourceSync.Empty && !synced) {
+                    Button(onClick = onSync) {
+                        Text(if (status == ResourceSync.Failed) "重试同步" else "立即同步")
+                    }
+                }
+                if (count > 0 || library.directBin != null || (library.hasCompiledBin && library.totalRows != 0L)) {
+                    TextButton(onClick = onImport) { Text("导入词库") }
                 }
                 TextButton(onClick = onOpenFcitx) { Text("打开 Fcitx5") }
             }

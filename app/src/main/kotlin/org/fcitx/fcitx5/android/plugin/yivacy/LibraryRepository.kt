@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.system.Os
 import android.util.Log
+import androidx.core.content.edit
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -26,19 +27,58 @@ internal data class LibraryState(
     val hasCompiledBin: Boolean,
     val octagram: OctagramModel?,
     val authorized: Boolean,
+    val syncStatus: ResourceSync,
     val engineVersion: String,
     val userDictionary: UserDictionaryState,
 )
 
+internal enum class ResourceSync(val label: String) {
+    Empty("尚未导入词库或模型"),
+    Unknown("同步状态未确认"),
+    Pending("本地已保存，等待同步"),
+    Failed("同步失败，本地文件已保存"),
+    Synced("上次同步成功"),
+}
+
+internal fun Collection<ResourceSync>.overallSync(): ResourceSync = when {
+    isEmpty() -> ResourceSync.Empty
+    ResourceSync.Failed in this -> ResourceSync.Failed
+    ResourceSync.Pending in this -> ResourceSync.Pending
+    ResourceSync.Unknown in this -> ResourceSync.Unknown
+    else -> ResourceSync.Synced
+}
+
+internal fun replacementWarning(
+    names: List<String>,
+    sources: List<String>,
+    hasDirectBin: Boolean,
+): String? {
+    if (names.singleOrNull()?.endsWith(".bin", true) == true) {
+        if (sources.isEmpty() && !hasDirectBin) return null
+        val removal = if (sources.isEmpty()) "" else "并删除插件内的 ${sources.size} 个词库源文件"
+        return "导入「${names.single()}」将替换主词库$removal。用户词典和智能调频数据将保留。"
+    }
+    val conflicts = names.intersect(sources.toSet())
+    if (conflicts.isNotEmpty()) {
+        return "以下同名源文件将被替换，并重新生成主词库。\n\n" + conflicts.joinToString("\n")
+    }
+    if (sources.isEmpty() && hasDirectBin) {
+        return "将使用所选源文件生成主词库，替换当前预编译词库。用户词典将保留。"
+    }
+    return null
+}
+
 internal sealed interface Notice {
+    data class Replace(val uris: List<Uri>, val message: String) : Notice
+    data class SyncFailed(val message: String, val detail: String, val retry: (() -> Notice)? = null) : Notice
     data class Toast(val message: String) : Notice
-    data class Error(val title: String, val detail: String) : Notice
+    data class Error(val title: String, val detail: String, val summary: String? = null) : Notice
     data class NeedsAuthorization(val message: String) : Notice
     data class Exported(val fileName: String, val target: String) : Notice
     data object WrongDirectory : Notice
 }
 
-internal class LibraryRepository(private val context: Context) {
+internal class LibraryRepository(private val context: Context, private val report: (String) -> Unit) {
     private val dictsDir = File(context.filesDir, "dicts")
     private val buildDir = File(context.filesDir, "build")
     private val dictBin = File(buildDir, DICTIONARY_NAME)
@@ -48,6 +88,16 @@ internal class LibraryRepository(private val context: Context) {
     private val resolver = context.contentResolver
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private var cachedEngineVersion: String? = null
+
+    private val resources get() = listOf(dictBin, octagramFile).filter(File::isFile)
+
+    private fun status(file: File) = ResourceSync.valueOf(
+        prefs.getString("sync.${file.name}", ResourceSync.Unknown.name)!!
+    )
+
+    private fun mark(file: File, state: ResourceSync) {
+        prefs.edit { putString("sync.${file.name}", state.name) }
+    }
 
     fun readState(pullRemoteUserDb: Boolean, query: UserDictionaryQuery): LibraryState {
         val manifest = readManifest()
@@ -81,6 +131,7 @@ internal class LibraryRepository(private val context: Context) {
             hasCompiledBin = hasCompiledBin,
             octagram = octagram,
             authorized = treeUri != null,
+            syncStatus = resources.map(::status).overallSync(),
             engineVersion = readEngineVersion(),
             userDictionary = userDictionary.read(query),
         )
@@ -96,24 +147,32 @@ internal class LibraryRepository(private val context: Context) {
         }.also { cachedEngineVersion = it }
     }
 
-    suspend fun importDictionaries(uris: List<Uri>): Notice {
+    suspend fun importDictionaries(uris: List<Uri>, confirmed: Boolean): Notice {
         val names = uris.map { sanitizeFileName(queryDisplayName(resolver, it)) }
         val unsupported = names.firstOrNull { !it.endsWith(".dict.yaml", true) && !it.endsWith(".bin", true) }
         if (unsupported != null) {
             return Notice.Error("不支持的文件格式", "文件「$unsupported」不是 .dict.yaml 词典或 .bin 二进制词库文件。")
         }
-        if (names.any { it.endsWith(".bin", true) }) {
-            if (uris.size != 1) {
-                return Notice.Error(
-                    "选择方式无效",
-                    "预编译的 .bin 词库一次只能导入单个文件。多选合并时，请全部选择 .dict.yaml 文件。",
-                )
-            }
+        val binary = names.any { it.endsWith(".bin", true) }
+        if (binary && uris.size != 1) {
+            return Notice.Error("选择方式无效", "预编译的 .bin 词库一次只能导入单个文件。多选合并时，请全部选择 .dict.yaml 文件。")
+        }
+        if (names.distinct().size != names.size) {
+            return Notice.Error("存在同名文件", "请将同名词库改为不同文件名后重新选择。")
+        }
+        if (!confirmed) {
+            val sources = listDictionarySources(dictsDir).map(File::getName)
+            val warning = replacementWarning(names, sources, dictBin.isFile && prefs.contains("direct_bin_name"))
+            if (warning != null) return Notice.Replace(uris, warning)
+        }
+        if (binary) {
+            report("正在校验预编译词库…")
             return importDirectBin(uris.single(), names.single())
         }
 
         return withSourceEdit { sources ->
-            uris.zip(names).forEach { (uri, name) ->
+            uris.zip(names).forEachIndexed { index, (uri, name) ->
+                report("正在读取词库文件 ${index + 1} / ${names.size}…")
                 sources.stageImport(name) { temporary -> copyUriToFile(resolver, uri, temporary) }
             }
             compile("词库已导入并编译完成", sources::commit)
@@ -178,13 +237,16 @@ internal class LibraryRepository(private val context: Context) {
             val stagedBin = File(staging, DICTIONARY_NAME)
             val stagedManifest = File(staging, manifestFile.name)
             // The worker can be terminated by the native allocator before returning a result.
+            report("正在解析词条并编译词库…")
             val raw = compileDictionaryInService(context, dictsDir, stagedBin, stagedManifest)
             val result = try {
                 requireOkJson(raw, "词库编译失败")
             } catch (error: DictionaryOperationException) {
                 return@withContext Notice.Error("词库编译失败", error.message ?: "词库编译失败")
             }
+            report("正在保存词库和清单…")
             replaceFile(stagedBin, dictBin)
+            mark(dictBin, ResourceSync.Pending)
             // The local bin now contains these sources; SAF failure must not roll them back.
             onLocalPublish()
             clearDirectBinMeta()
@@ -233,12 +295,38 @@ internal class LibraryRepository(private val context: Context) {
         } catch (error: Exception) {
             return Notice.Error("授权失败", "无法保存目录访问权限：${error.message}")
         }
-        val pending = listOf(dictBin, octagramFile).filter(File::isFile)
-        val remote = FcitxSyncHelper.dataFiles(context, treeUri)
-        pending.forEach { remote.sync(it) }
-        val syncedUserDb = userDictionary.syncLocalUserDbOnAuthorize(remote)
-        if (pending.isEmpty() && !syncedUserDb) return Notice.Toast("已授权 Fcitx5 数据目录")
-        return Notice.Toast("已同步到 Fcitx5，切回输入框即可生效")
+        return syncResources(treeUri, resources, true)
+    }
+
+    fun retrySync(): Notice {
+        val tree = FcitxSyncHelper.getAuthorizedTreeUri(context)
+            ?: return Notice.NeedsAuthorization("请先授权，再同步本地文件")
+        val files = resources
+        val waiting = files.filter { status(it) == ResourceSync.Failed || status(it) == ResourceSync.Pending }
+        return syncResources(tree, waiting.ifEmpty { files.filter { status(it) == ResourceSync.Unknown } }, true)
+    }
+
+    private fun syncResources(tree: Uri, files: List<File>, includeUserData: Boolean): Notice {
+        files.forEach { mark(it, ResourceSync.Pending) }
+        try {
+            val remote = FcitxSyncHelper.dataFiles(context, tree)
+            for (file in files) {
+                report("正在同步 ${file.name}…")
+                remote.sync(file)
+                mark(file, ResourceSync.Synced)
+            }
+            if (includeUserData) {
+                report("正在检查本地用户词典…")
+                val merged = userDictionary.syncLocalUserDbOnAuthorize(remote)
+                if (files.isEmpty() && !merged) return Notice.Toast("已连接 Fcitx5 数据目录")
+            }
+            return Notice.Toast("已同步到 Fcitx5，切回输入框即可生效")
+        } catch (error: Exception) {
+            val failed = files.firstOrNull { status(it) == ResourceSync.Pending }
+            if (failed != null) mark(failed, ResourceSync.Failed)
+            Log.e("YivacyPlugin", "同步失败", error)
+            return Notice.SyncFailed("${failed?.name ?: "本地用户词典"} 未能同步，本地数据已保留。请重试或重新授权。", error.toString())
+        }
     }
 
     fun export(target: Uri, fileName: String): Notice {
@@ -249,18 +337,10 @@ internal class LibraryRepository(private val context: Context) {
     }
 
     private fun sync(localFile: File, message: String): Notice {
-        return try {
-            val treeUri = FcitxSyncHelper.getAuthorizedTreeUri(context)
-                ?: return Notice.NeedsAuthorization(message)
-            FcitxSyncHelper.dataFiles(context, treeUri).sync(localFile)
-            Notice.Toast("$message，已同步到 Fcitx5（切回输入框即可生效）")
-        } catch (error: Exception) {
-            Log.e("YivacyPlugin", "写入 Fcitx5 目录失败", error)
-            Notice.Error(
-                "同步到 Fcitx5 失败",
-                "$message，但写入 Fcitx5 目录时出错，请重新授权 Fcitx5 数据目录后重试。\n\n${error.message}",
-            )
-        }
+        mark(localFile, ResourceSync.Pending)
+        val tree = FcitxSyncHelper.getAuthorizedTreeUri(context) ?: return Notice.NeedsAuthorization(message)
+        val result = syncResources(tree, listOf(localFile), false)
+        return if (result is Notice.Toast) Notice.Toast("$message，${result.message}") else result
     }
 
     private fun deleteRemote(fileName: String) {

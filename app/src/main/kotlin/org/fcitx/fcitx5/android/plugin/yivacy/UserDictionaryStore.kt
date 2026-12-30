@@ -174,7 +174,7 @@ internal class UserDictionaryStore(private val context: Context) {
         }
         return withUserStagingFile(".merge-", ".json") { stagingJson ->
             copyUriToFile(resolver, uri, stagingJson)
-            mutateUserDb("恢复用户数据失败") { workDb ->
+            val result = mutateUserDb("合并用户数据失败") { workDb ->
                 val result = requireOkJson(
                     YivacyDictCompiler.userDictMergeJson(workDb, stagingJson),
                     "合并用户数据备份失败",
@@ -189,6 +189,7 @@ internal class UserDictionaryStore(private val context: Context) {
                     if (conflicts > 0) append("，读音冲突 $conflicts 条")
                 }
             }
+            if (result is Notice.SyncFailed) result.copy(retry = { importUserData(uri) }) else result
         }
     }
 
@@ -228,7 +229,10 @@ internal class UserDictionaryStore(private val context: Context) {
                 pullUserDbIntoDir(remote, workDir)
                 val workDb = File(workDir, USER_DB_NAME)
                 val message = action(workDb)
-                publishUpdatedUserDb(workDb, remote, message)
+                val result = publishUpdatedUserDb(workDb, remote, message)
+                if (result is Notice.SyncFailed) {
+                    result.copy(retry = { mutateUserDb(failureTitle, action) })
+                } else result
             }
         } catch (error: DictionaryOperationException) {
             Notice.Error(failureTitle, error.message ?: failureTitle)
@@ -256,9 +260,9 @@ internal class UserDictionaryStore(private val context: Context) {
             Notice.Toast("$message，已同步到 Fcitx5（切回输入框即可生效）")
         } catch (error: Exception) {
             Log.e("YivacyPlugin", "同步用户词典到 Fcitx5 失败", error)
-            Notice.Error(
-                "同步用户词典到 Fcitx5 失败",
-                "$message，但写入 Fcitx5 目录时出错，请重新授权 Fcitx5 数据目录后重试。\n\n${error.message}",
+            Notice.SyncFailed(
+                "用户词典未能写入 Fcitx5。重试会重新读取词典并再次执行此次操作。若重新授权，请随后重新执行操作。",
+                error.toString(),
             )
         }
     }

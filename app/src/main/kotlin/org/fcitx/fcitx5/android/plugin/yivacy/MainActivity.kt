@@ -51,7 +51,11 @@ class MainActivity : ComponentActivity() {
             if (it != null) model.importOctagram(it)
         }
         val pickUserData = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
-            if (it != null) model.importUserData(it)
+            if (it != null) confirmation = Confirmation(
+                "合并用户数据备份？",
+                "将备份中的词条、调频、上下文和候选设置合并到当前用户词典。已有记录可能更新，合并后无法一键撤销。",
+                "确认合并",
+            ) { model.importUserData(it) }
         }
         val pickTree = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             if (it.resultCode == Activity.RESULT_OK) it.data?.let(model::authorize)
@@ -99,11 +103,21 @@ class MainActivity : ComponentActivity() {
         val library = model.library
         fun refresh() = model.refresh(showToastOnDone = true)
 
+        fun exportBackup() = handleFailure("无法打开文件保存选择器") {
+            exportUserData.launch("yivacy-user-data.json")
+        }
+        fun mergeBackup() = handleFailure("无法打开备份文件选择器") {
+            pickUserData.launch(arrayOf("*/*"))
+        }
+
         LibraryScreen(
+            loadFailed = model.loadFailed,
             snackbarHostState = snackbarHostState,
             onRefresh = ::refresh,
-            dictionaries = {
+            dictionaries = { active ->
                 DictionaryManagementScreen(
+                    active = active,
+                    onSync = { model.retrySync() },
                     onAuthorize = ::showAuthorizationGuide,
                     onOpenFcitx = ::openFcitx,
                     onShowGuide = { showGuide = true },
@@ -158,12 +172,11 @@ class MainActivity : ComponentActivity() {
                 UserDictionaryScreen(
                     library = library,
                     onAuthorize = ::showAuthorizationGuide,
-                    onExportUserData = {
-                        handleFailure("无法打开文件保存选择器") { exportUserData.launch("yivacy-user-data.json") }
-                    },
-                    onImportUserData = {
-                        handleFailure("无法打开备份文件选择器") { pickUserData.launch(arrayOf("*/*")) }
-                    },
+                    readingPage = model.readingPage,
+                    pageFailed = model.pageFailed,
+                    onRetry = ::refresh,
+                    onExportUserData = ::exportBackup,
+                    onImportUserData = ::mergeBackup,
                     onClearUserDictionary = { clearUserScopeDialog = true },
                     query = model.userDictQuery,
                     onChangeQuery = model::updateUserDictionary,
@@ -200,6 +213,10 @@ class MainActivity : ComponentActivity() {
             },
             more = { goToUserDictionary ->
                 MoreScreen(
+                    onSync = { model.retrySync() },
+                    onExport = ::exportBackup,
+                    onMerge = ::mergeBackup,
+                    onClear = { clearUserScopeDialog = true },
                     library = library,
                     onAuthorize = ::showAuthorizationGuide,
                     onOpenFcitx = ::openFcitx,
@@ -223,6 +240,8 @@ class MainActivity : ComponentActivity() {
             onDismissNotice = model::dismissNotice,
             onAuthorize = ::showAuthorizationGuide,
             onRetryTree = ::launchTreePicker,
+            onRetrySync = model::retrySync,
+            onReplace = { model.importDictionaries(it, confirmed = true) },
         )
     }
 

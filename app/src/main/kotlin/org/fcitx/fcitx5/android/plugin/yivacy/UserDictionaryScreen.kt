@@ -14,7 +14,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -124,6 +123,9 @@ private fun LazyListScope.dictionaryItems(
 @Composable
 internal fun UserDictionaryScreen(
     library: LibraryState?,
+    readingPage: Boolean,
+    pageFailed: Boolean,
+    onRetry: () -> Unit,
     onAuthorize: () -> Unit,
     onExportUserData: () -> Unit,
     onImportUserData: () -> Unit,
@@ -182,7 +184,7 @@ internal fun UserDictionaryScreen(
     Column(
         Modifier.fillMaxSize().padding(horizontal = 16.dp),
     ) {
-        PrimaryTabRow(selectedTabIndex = category.ordinal) {
+        PrimaryScrollableTabRow(selectedTabIndex = category.ordinal, edgePadding = 0.dp) {
             DictionaryCategory.entries.forEach { option ->
                 Tab(
                     selected = category == option,
@@ -190,14 +192,14 @@ internal fun UserDictionaryScreen(
                         focus.clearFocus()
                         category = option
                     },
-                    modifier = Modifier.padding(vertical = 8.dp),
+                    modifier = Modifier.heightIn(min = 56.dp).padding(horizontal = 8.dp),
                 ) {
                     Text(option.label, style = MaterialTheme.typography.labelLarge)
                     Text(formatRows(data.countFor(option)), style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
-        LazyColumn(
+        ScrollableList(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             state = when (category) {
                 DictionaryCategory.Permanent -> permanentScroll
@@ -205,7 +207,7 @@ internal fun UserDictionaryScreen(
                 DictionaryCategory.Context -> contextScroll
                 DictionaryCategory.Candidates -> candidateScroll
             },
-            contentPadding = PaddingValues(bottom = 24.dp),
+            contentPadding = PaddingValues(bottom = 72.dp),
         ) {
             if (filter != null) {
                 item("search") {
@@ -216,15 +218,26 @@ internal fun UserDictionaryScreen(
                 item("authorize") {
                     Card(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     ) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("尚未授权 Fcitx5 数据目录", style = MaterialTheme.typography.titleSmall)
-                            Text("授权后可读取和管理在 Fcitx5 中积累的词条与调频记录。")
+                            Text("授权后可管理 Fcitx5 中的词条与调频记录。")
                             Button(onClick = onAuthorize) { Text("授权数据目录") }
                         }
                     }
                 }
+            }
+            if (readingPage || pageFailed) {
+                item("queryStatus") {
+                    if (readingPage) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text("正在查询…", Modifier.padding(12.dp))
+                    } else {
+                        TextButton(onClick = onRetry) { Text("查询失败，点击重试") }
+                    }
+                }
+                return@ScrollableList
             }
             item("actions") {
                 FlowRow(
@@ -241,11 +254,11 @@ internal fun UserDictionaryScreen(
                     if (filter != null) {
                         SortMenu(filter.sort, isContext) { changeFilter(filter.copy(sort = it, page = 0)) }
                     }
-                    IconButton(onClick = {
+                    TextButton(onClick = {
                         focus.clearFocus()
                         showManagement = true
                     }) {
-                        Icon(Icons.Default.MoreVert, "数据管理")
+                        Text("数据管理")
                     }
                 }
             }
@@ -282,7 +295,7 @@ internal fun UserDictionaryScreen(
                     ManagementAction("备份用户数据", "包含词条、调频、上下文、屏蔽与置顶记录") {
                         runAction(onExportUserData)
                     }
-                    ManagementAction("恢复备份", "从备份文件恢复用户数据") {
+                    ManagementAction("合并备份", "导入备份并更新现有记录") {
                         runAction(onImportUserData)
                     }
                     HorizontalDivider()

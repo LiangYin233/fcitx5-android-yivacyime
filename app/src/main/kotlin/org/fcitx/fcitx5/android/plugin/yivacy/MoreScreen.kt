@@ -48,10 +48,13 @@ internal fun MoreScreen(
     onAuthorize: () -> Unit,
     onOpenFcitx: () -> Unit,
     onOpenUrl: (String) -> Unit,
+    onSync: () -> Unit,
+    onExport: () -> Unit,
+    onMerge: () -> Unit,
+    onClear: () -> Unit,
     onGoToUserDict: () -> Unit,
 ) {
     var panel by rememberSaveable { mutableStateOf<MorePanel?>(null) }
-    val userDictionary = library?.userDictionary
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
@@ -59,22 +62,30 @@ internal fun MoreScreen(
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         item {
-            SettingsGroup("运行状态") {
-                StatusLine(
-                    "Fcitx5 数据目录",
-                    when (library?.authorized) {
-                        true -> "已授权"
-                        false -> "未授权"
-                        null -> "读取中"
-                    },
-                )
-                StatusLine("主词库", dictionarySummary(library))
-                StatusLine("永久词条", userDictionary?.let { "${formatRows(it.permanentCount)} 条" } ?: "—")
-                StatusLine("智能调频", userDictionary?.let { "${formatRows(it.frequencyCount)} 条" } ?: "—")
-                StatusLine("上下文联想", userDictionary?.let { "${formatRows(it.bigramCount)} 条" } ?: "—")
-                StatusLine("候选屏蔽与置顶", userDictionary?.let { "${formatRows(it.overrides.totalCount)} 条" } ?: "—")
-                if (library?.authorized != true) {
-                    SettingsAction("授权 Fcitx5 数据目录", Icons.Default.Lock, onAuthorize)
+            SettingsGroup("连接与同步") {
+                val authorized = library?.authorized == true
+                StatusLine("Fcitx5 数据目录", when (library?.authorized) {
+                    true -> "已授权"
+                    false -> "未授权"
+                    null -> "读取中"
+                })
+                StatusLine("词库与模型", library?.syncStatus?.label ?: "读取中")
+                SettingsAction(if (authorized) "重新授权数据目录" else "授权 Fcitx5 数据目录", Icons.Default.Lock, onClick = onAuthorize)
+                if (authorized && library.syncStatus != ResourceSync.Empty && library.syncStatus != ResourceSync.Synced) {
+                    SettingsAction("同步本地词库与模型", Icons.Default.Settings, onClick = onSync)
+                }
+                SettingsAction("打开 Fcitx5", Icons.Default.Settings, onClick = onOpenFcitx)
+            }
+        }
+        if (library != null) item {
+            SettingsGroup("数据管理") {
+                SettingsAction("查看用户词典", Icons.Default.Info, onClick = onGoToUserDict)
+                SettingsAction("备份用户数据", Icons.Default.Settings, onClick = onExport)
+                SettingsAction("合并备份", Icons.Default.AddCircle, onClick = onMerge)
+                with(library.userDictionary) {
+                    if (permanentCount + frequencyCount + bigramCount + overrides.totalCount > 0) {
+                        SettingsAction("清空用户数据", Icons.Default.Lock, destructive = true, onClick = onClear)
+                    }
                 }
             }
         }
@@ -82,7 +93,6 @@ internal fun MoreScreen(
             SettingsGroup("使用帮助") {
                 SettingsAction("获取词库与搭配模型", Icons.Default.AddCircle) { panel = MorePanel.Resources }
                 SettingsAction("使用说明与输入法设置", Icons.Default.Info) { panel = MorePanel.Instructions }
-                SettingsAction("打开 Fcitx5", Icons.Default.Settings, onOpenFcitx)
             }
         }
         item {
@@ -99,7 +109,7 @@ internal fun MoreScreen(
         MorePanel.Resources -> ResourceGuideSheet(onOpenUrl, dismiss)
         MorePanel.Instructions -> GuideSheet("使用说明与输入法设置", dismiss) {
             GuideParagraph("授权与同步", "点击「授权 Fcitx5 数据目录」，在目录选择器左上角菜单中选择「Fcitx 5 for Android」。授权后，导入或修改词库和模型会自动同步，也可以查看和管理打字积累的用户词典与调频数据。")
-            GuideParagraph("导入词库", "在词库管理页导入纯全拼 .dict.yaml 分表，可多选合并。已有预编译 .bin 词库时，请单独选择一个文件。")
+            GuideParagraph("导入词库", "在词库管理页导入纯全拼 .dict.yaml 分表，可多选合并。单独导入 .bin 会替换主词库，并移除插件内已有的源文件。")
             GuideParagraph("输入偏好", "在 Fcitx5 的「字在输入法」设置或键盘工具栏「⋯」中调节简繁转换、模糊音和候选标签等选项。")
             GuideParagraph("Octagram 搭配模型", "导入 .gram 模型后，可在 Fcitx5 的「字在输入法」设置中开关 Octagram 模型与搭配上下文。")
             TextButton(onClick = {
@@ -152,10 +162,10 @@ private fun SettingsGroup(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun SettingsAction(label: String, icon: ImageVector, onClick: () -> Unit) {
+private fun SettingsAction(label: String, icon: ImageVector, destructive: Boolean = false, onClick: () -> Unit) {
     ListItem(
         modifier = Modifier.clickable(onClick = onClick),
-        headlineContent = { Text(label) },
+        headlineContent = { Text(label, color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface) },
         leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
         trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -171,16 +181,6 @@ private fun StatusLine(label: String, value: String) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(value, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.End)
     }
-}
-
-private fun dictionarySummary(library: LibraryState?): String = when {
-    library == null -> "正在读取词库状态…"
-    library.dictionaries.isNotEmpty() && library.totalRows != null ->
-        "已导入 ${library.dictionaries.size} 个词库文件 · 共 ${formatRows(library.totalRows)} 条词条"
-    library.directBin != null ->
-        "已导入预编译词库：${library.directBin.name} · 共 ${formatRows(checkNotNull(library.directBin.rows))} 条词条"
-    library.dictionaries.isNotEmpty() -> "已选择 ${library.dictionaries.size} 个词库文件（待重新生成）"
-    else -> "尚未导入词库（当前词典为空）"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
