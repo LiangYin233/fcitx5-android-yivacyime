@@ -27,25 +27,18 @@
 
 namespace yivacy {
 
-void SelectedPrefix::append(std::string_view preedit, const YivacyCandidateView &candidate) {
-    code.append(preedit.substr(textBytes, candidate.consumed_code_len));
-    textBytes += std::strlen(candidate.text);
-}
-
-std::string SelectedPrefix::interruptText(InterruptCommitOption mode,
-                                          const YivacySnapshotView &view) const {
+std::string interruptText(InterruptCommitOption mode, const YivacySnapshotView &view) {
     if (mode == InterruptCommitOption::None ||
         view.teardown_policy == YIVACY_TEARDOWN_CANCEL_COMPOSITION) {
         return {};
     }
-    std::string text(view.preedit);
-    if (mode == InterruptCommitOption::FirstCandidate && view.candidates_current &&
-        view.candidate_count > 0) {
-        const auto &first = view.candidates[0];
-        text.replace(textBytes, first.consumed_code_len, first.text);
-    } else {
-        text.replace(0, textBytes, code);
+    if (mode != InterruptCommitOption::FirstCandidate || !view.candidates_current ||
+        view.candidate_count == 0) {
+        return view.raw_code;
     }
+    const auto &first = view.candidates[0];
+    std::string text(view.preedit);
+    text.replace(view.locked_text_utf8_bytes, first.consumed_code_len, first.text);
     return text;
 }
 
@@ -509,14 +502,19 @@ extern "C" bool yivacySystemClock(void * /*user_data*/, YivacyLocalDateTime *out
     return true;
 }
 
-std::string serializeParametersJson(const RuntimeParameters &params) {
+std::string serializeConfigJson(const RuntimeParameters &params) {
     const uint8_t maxEdits = std::min<uint8_t>(params.max_correction_edits, 2);
     const uint8_t minChars = std::clamp<uint8_t>(params.reranker_min_chars, 2, 32);
     const uint8_t minCodeLen = std::min<uint8_t>(params.reranker_min_code_len, 64);
     const uint8_t maxCandidates = std::clamp<uint8_t>(params.reranker_max_candidates, 2, 50);
 
     std::ostringstream oss;
+    static constexpr const char *profiles[] = {"unchanged", "s2t", "s2tw", "s2twp", "s2hk"};
     oss << "{";
+    oss << "\"extensions\":{";
+    oss << "\"emoji_enabled\":" << (params.emoji_enabled ? "true" : "false") << ",";
+    oss << "\"symbol_enabled\":" << (params.symbol_enabled ? "true" : "false") << ",";
+    oss << "\"opencc_profile\":\"" << profiles[params.opencc_profile] << "\"},";
     oss << "\"pinyin\":{";
     oss << "\"max_correction_edits\":" << static_cast<unsigned>(maxEdits) << ",";
     oss << "\"abbreviations\":[";
@@ -652,7 +650,7 @@ EngineOpenResult openYivacyEngine(const EngineOpenSpec &spec) {
         }
     }
 
-    const std::string paramsJson = serializeParametersJson(effectiveParams);
+    const std::string configJson = serializeConfigJson(effectiveParams);
 
     YivacyEngineOpenOptions opts{};
     yivacy_engine_open_options_init(&opts);
@@ -666,10 +664,7 @@ EngineOpenResult openYivacyEngine(const EngineOpenSpec &spec) {
     } else {
         opts.ort_dylib_path = nullptr;
     }
-    opts.parameters_json = paramsJson.c_str();
-    opts.extension_config.emoji_enabled = effectiveParams.emoji_enabled;
-    opts.extension_config.symbol_enabled = effectiveParams.symbol_enabled;
-    opts.extension_config.opencc_profile = effectiveParams.opencc_profile;
+    opts.config_json = configJson.c_str();
     opts.emoji_overrides_json = emojiOverridesView.transfer();
     opts.symbol_overrides_json = symbolOverridesView.transfer();
     opts.clock_fn = &yivacySystemClock;

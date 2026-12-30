@@ -47,9 +47,9 @@ uint64_t nextSessionToken() {
     return ++counter;
 }
 
-SnapshotPtr captureSessionSnapshot(YivacySession *session) {
+SnapshotPtr captureSessionSnapshot(YivacySession *session, uint32_t flags) {
     YivacySnapshot *raw = nullptr;
-    if (!session || yivacy_session_snapshot(session, &raw) != YIVACY_OK) {
+    if (!session || yivacy_session_snapshot(session, flags, &raw) != YIVACY_OK) {
         return nullptr;
     }
     return SnapshotPtr(raw);
@@ -85,7 +85,7 @@ bool isComposingInputChar(uint32_t cp, bool inExtensionMode = false) {
 
 SnapshotPtr applySessionOp(YivacySession *session, uint32_t kind, int64_t arg = 0) {
     YivacySnapshot *raw = nullptr;
-    const YivacySessionOp op{kind, arg, nullptr};
+    const YivacySessionOp op{kind, 0, arg, nullptr};
     return yivacy_session_apply(session, &op, &raw) == YIVACY_OK ? SnapshotPtr(raw) : nullptr;
 }
 
@@ -442,24 +442,17 @@ YivacySession *YivacyState::ensureSession() {
     return session_.get();
 }
 
-void YivacyState::recordSelection(const YivacySnapshotView &before, uint32_t candidateId) {
-    for (size_t i = 0; i < before.candidate_count; ++i) {
-        const auto &candidate = before.candidates[i];
-        if (candidate.id == candidateId) {
-            selectedPrefix_.append(before.preedit, candidate);
-            return;
-        }
-    }
-}
-
 void YivacyState::commitInterrupted() {
     const auto mode = *addon_->config().interruptCommit;
     if (!composing_ || mode == InterruptCommitOption::None) {
         return;
     }
-    const auto snapshot = captureSessionSnapshot(session_.get());
+    const uint32_t flags = mode == InterruptCommitOption::Pinyin
+                               ? YIVACY_SNAPSHOT_FLAG_OMIT_CANDIDATES
+                               : 0;
+    const auto snapshot = captureSessionSnapshot(session_.get(), flags);
     if (const auto *view = yivacy_snapshot_view(snapshot.get())) {
-        const auto text = selectedPrefix_.interruptText(mode, *view);
+        const auto text = interruptText(mode, *view);
         if (!text.empty()) {
             ic_->commitString(text);
         }
@@ -1245,10 +1238,6 @@ void YivacyAddon::selectCandidateById(fcitx::InputContext *ic, uint32_t candidat
         return;
     }
 
-    const auto before = captureSessionSnapshot(session);
-    if (!before) {
-        return;
-    }
     auto snap = applySessionOp(session, YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED,
                                static_cast<int64_t>(candidateId));
     if (!snap) {
@@ -1256,9 +1245,6 @@ void YivacyAddon::selectCandidateById(fcitx::InputContext *ic, uint32_t candidat
     }
     const auto *view = yivacy_snapshot_view(snap.get());
     const bool stillComposing = view && view->status != YIVACY_SNAPSHOT_STATUS_IDLE;
-    if (stillComposing) {
-        state->recordSelection(*yivacy_snapshot_view(before.get()), candidateId);
-    }
     state->renderSnapshot(view, !stillComposing);
     if (stillComposing) {
         scheduleCandidateQuery(state);
@@ -1302,11 +1288,7 @@ bool YivacyAddon::handleComposingKey(fcitx::InputContext *ic,
         return true;
     }
     if (key.check(FcitxKey_BackSpace)) {
-        if (auto snap = applySessionOp(session, YIVACY_SESSION_OP_EDIT_BACKSPACE)) {
-            // Backspace restores all locked segments to raw input in one edit.
-            state->clearSelection();
-            applyEditAndSchedule(state, std::move(snap));
-        }
+        applyEditAndSchedule(state, applySessionOp(session, YIVACY_SESSION_OP_EDIT_BACKSPACE));
         return true;
     }
     if (key.check(FcitxKey_Delete)) {

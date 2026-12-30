@@ -18,8 +18,8 @@ ABI_TO_TRIPLE = {
 }
 
 FEATURES_MAP = {
-    "minimal": ["--no-default-features"],
-    "user-learning": ["--no-default-features", "--features", "user-learning"],
+    "minimal": ["--no-default-features", "--features", "engine"],
+    "user-learning": ["--no-default-features", "--features", "engine,user-learning"],
     "full": [],
 }
 

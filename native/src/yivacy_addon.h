@@ -77,8 +77,6 @@ public:
     YivacySession *session() const noexcept { return session_.get(); }
     void resetSession();
     void commitInterrupted();
-    void recordSelection(const YivacySnapshotView &before, uint32_t candidateId);
-    void clearSelection() { selectedPrefix_ = {}; }
     void destroySession();
     void syncSurroundingText();
     void commitExternal(const std::string &text);
@@ -114,7 +112,6 @@ private:
         composing_ = false;
         preedit_.clear();
         cursorUtf8Bytes_ = 0;
-        clearSelection();
     }
 
     YivacyAddon *addon_;
@@ -127,7 +124,6 @@ private:
     bool composing_ = false;
     std::string preedit_;
     size_t cursorUtf8Bytes_ = 0;
-    SelectedPrefix selectedPrefix_;
     bool nextSingleQuoteClosing_ = false;
     bool nextDoubleQuoteClosing_ = false;
 };

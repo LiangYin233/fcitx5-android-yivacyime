@@ -141,7 +141,7 @@ uint32_t applyOp(YivacySession *session,
                  int64_t arg = 0,
                  const char *text = nullptr,
                  YivacySnapshot **out = nullptr) {
-    const YivacySessionOp op{kind, arg, text};
+    const YivacySessionOp op{kind, 0, arg, text};
     return yivacy_session_apply(session, &op, out);
 }
 
@@ -193,7 +193,7 @@ uint32_t learningStoreExec(const YivacyLearningStore *store,
 int testEngineVersionAndParameters(const std::string &dictPath) {
     REQUIRE(!yivacy::engineVersion().empty());
 
-    // Ensure options_init sets struct_size properly and serializeParametersJson has no unknown fields.
+    // Ensure options_init sets struct_size properly and serializeConfigJson has no unknown fields.
     yivacy::EngineOpenSpec spec;
     spec.dictionary_path = dictPath;
     spec.params.reranker_enabled = false;
@@ -228,43 +228,42 @@ int testEngineVersionAndParameters(const std::string &dictPath) {
 
 int testInterruptCommit() {
     using Mode = yivacy::InterruptCommitOption;
-    yivacy::SelectedPrefix prefix;
     YivacyCandidateView first{};
     first.text = "你好";
     first.code = "nihao";
     first.consumed_code_len = 5;
     YivacySnapshotView view{};
     view.teardown_policy = YIVACY_TEARDOWN_COMMIT_PREEDIT;
-    view.preedit = "nihoashijie";
+    view.raw_code = view.preedit = "nihoashijie";
     view.candidates = &first;
     view.candidate_count = 1;
     view.candidates_current = true;
-    REQUIRE(prefix.interruptText(Mode::None, view).empty());
-    REQUIRE(prefix.interruptText(Mode::Pinyin, view) == "nihoashijie");
-    REQUIRE(prefix.interruptText(Mode::FirstCandidate, view) == "你好shijie");
+    REQUIRE(yivacy::interruptText(Mode::None, view).empty());
+    REQUIRE(yivacy::interruptText(Mode::Pinyin, view) == "nihoashijie");
+    REQUIRE(yivacy::interruptText(Mode::FirstCandidate, view) == "你好shijie");
 
     // A correction must retain the spelling actually typed, not first.code.
-    prefix.append(view.preedit, first);
+    view.locked_text_utf8_bytes = sizeof("你好") - 1;
     view.preedit = "你好shijie";
     view.candidates_current = false;
-    REQUIRE(prefix.interruptText(Mode::FirstCandidate, view) == "nihoashijie");
+    REQUIRE(yivacy::interruptText(Mode::FirstCandidate, view) == "nihoashijie");
     first.text = "世";
     first.consumed_code_len = 3;
     view.candidates_current = true;
-    REQUIRE(prefix.interruptText(Mode::FirstCandidate, view) == "你好世jie");
-    prefix.append(view.preedit, first);
+    REQUIRE(yivacy::interruptText(Mode::FirstCandidate, view) == "你好世jie");
+    view.locked_text_utf8_bytes = sizeof("你好世") - 1;
     view.preedit = "你好世jie";
     first.text = "界";
-    REQUIRE(prefix.interruptText(Mode::FirstCandidate, view) == "你好世界");
-    REQUIRE(prefix.interruptText(Mode::Pinyin, view) == "nihoashijie");
+    REQUIRE(yivacy::interruptText(Mode::FirstCandidate, view) == "你好世界");
+    REQUIRE(yivacy::interruptText(Mode::Pinyin, view) == "nihoashijie");
     view.candidate_count = 0;
-    REQUIRE(prefix.interruptText(Mode::FirstCandidate, view) == "nihoashijie");
+    REQUIRE(yivacy::interruptText(Mode::FirstCandidate, view) == "nihoashijie");
 
-    prefix = {};
-    view.preedit = "uu";
+    view.locked_text_utf8_bytes = 0;
+    view.raw_code = view.preedit = "uu";
     view.teardown_policy = YIVACY_TEARDOWN_CANCEL_COMPOSITION;
-    REQUIRE(prefix.interruptText(Mode::Pinyin, view).empty());
-    REQUIRE(prefix.interruptText(Mode::FirstCandidate, view).empty());
+    REQUIRE(yivacy::interruptText(Mode::Pinyin, view).empty());
+    REQUIRE(yivacy::interruptText(Mode::FirstCandidate, view).empty());
     return 0;
 }
 
@@ -319,17 +318,11 @@ int testCorePinyinAndPartialSelection(const std::string &dictPath) {
     REQUIRE(selView->cursor_utf8_bytes == std::string("你好shijie").size());
     REQUIRE(!selView->committed.has_commit);
 
-    yivacy::SelectedPrefix selected;
-    const auto *before = yivacy_snapshot_view(snap.get());
-    for (size_t i = 0; i < before->candidate_count; ++i) {
-        if (before->candidates[i].id == niHaoId) {
-            selected.append(before->preedit, before->candidates[i]);
-            break;
-        }
-    }
+    REQUIRE(std::string(selView->raw_code) == "nihaoshijie");
+    REQUIRE(selView->locked_text_utf8_bytes == sizeof("你好") - 1);
     using Mode = yivacy::InterruptCommitOption;
-    REQUIRE(selected.interruptText(Mode::Pinyin, *selView) == "nihaoshijie");
-    REQUIRE(selected.interruptText(Mode::FirstCandidate, *selView) == "nihaoshijie");
+    REQUIRE(yivacy::interruptText(Mode::Pinyin, *selView) == "nihaoshijie");
+    REQUIRE(yivacy::interruptText(Mode::FirstCandidate, *selView) == "nihaoshijie");
 
     // Backspace after a partial selection restores the full raw code.
     {
@@ -361,7 +354,7 @@ int testCorePinyinAndPartialSelection(const std::string &dictPath) {
     REQUIRE(snap != nullptr);
     const auto *refreshed = yivacy_snapshot_view(snap.get());
     REQUIRE(refreshed->candidate_count > 0);
-    REQUIRE(selected.interruptText(Mode::FirstCandidate, *refreshed) ==
+    REQUIRE(yivacy::interruptText(Mode::FirstCandidate, *refreshed) ==
             std::string("你好") + refreshed->candidates[0].text +
                 std::string("shijie").substr(refreshed->candidates[0].consumed_code_len));
     auto commitSnap = applySnap(session.get(), YIVACY_SESSION_OP_COMMIT);
@@ -927,7 +920,7 @@ int testPreeditCursorDeltaAndMoveCursor(const std::string &dictPath) {
     REQUIRE(insertText(session.get(), "nihaoshijie") == YIVACY_OK);
     {
         YivacySnapshot *snapRaw = nullptr;
-        REQUIRE(yivacy_session_snapshot(session.get(), &snapRaw) == YIVACY_OK);
+        REQUIRE(yivacy_session_snapshot(session.get(), 0, &snapRaw) == YIVACY_OK);
         yivacy::SnapshotPtr snap(snapRaw);
         const auto *view = yivacy_snapshot_view(snap.get());
         REQUIRE(view != nullptr);
@@ -977,7 +970,7 @@ int testPreeditCursorDeltaAndMoveCursor(const std::string &dictPath) {
     REQUIRE(insertText(session.get(), "uusz100") == YIVACY_OK);
     {
         YivacySnapshot *extRaw = nullptr;
-        REQUIRE(yivacy_session_snapshot(session.get(), &extRaw) == YIVACY_OK);
+        REQUIRE(yivacy_session_snapshot(session.get(), 0, &extRaw) == YIVACY_OK);
         yivacy::SnapshotPtr extSnap(extRaw);
         const auto *extView = yivacy_snapshot_view(extSnap.get());
         const int32_t delta =

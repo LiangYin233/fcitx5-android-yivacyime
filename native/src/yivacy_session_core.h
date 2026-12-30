@@ -22,15 +22,7 @@ enum class InterruptCommitOption {
     FirstCandidate = 2,
 };
 
-// The engine exposes selected text and unconverted ASCII code as one preedit.
-// Keep the original spelling separately, including corrections and separators.
-struct SelectedPrefix {
-    std::string code;
-    size_t textBytes = 0;
-
-    void append(std::string_view preedit, const YivacyCandidateView &candidate);
-    std::string interruptText(InterruptCommitOption mode, const YivacySnapshotView &view) const;
-};
+std::string interruptText(InterruptCommitOption mode, const YivacySnapshotView &view);
 
 inline constexpr const char *kRerankerOnnxFile = "yivacyime_lm_v6.int8.onnx";
 
@@ -163,7 +155,7 @@ int32_t computePreeditCursorDelta(std::string_view preedit,
 extern "C" bool yivacySystemClock(void *user_data, YivacyLocalDateTime *out_time);
 
 /// Serializes EngineParameters JSON matching yivacy-rules' deny_unknown_fields schema.
-std::string serializeParametersJson(const RuntimeParameters &params);
+std::string serializeConfigJson(const RuntimeParameters &params);
 
 /// Verifies that all required ONNX reranker files and libonnxruntime.so exist and are readable.
 bool validateRerankerAssets(const std::string &rerankerDir,
