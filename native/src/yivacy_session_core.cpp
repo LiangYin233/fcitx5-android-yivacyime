@@ -6,7 +6,6 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
-#include <iomanip>
 #include <iterator>
 #include <locale>
 #include <sstream>
@@ -29,79 +28,43 @@
 namespace yivacy {
 
 void breakContext(YivacySession *session) {
-    applyOp(session, YIVACY_SESSION_OP_BREAK_CONTEXT);
+    (void)ffi::apply(session, {YIVACY_SESSION_OP_BREAK_CONTEXT, 0, 0, nullptr});
 }
 
 std::string candidateTokenPath(YivacySession *session, uint32_t candidateId) {
-    YivacyBuffer *raw = nullptr;
-    if (yivacy_session_candidate_token_path_json(session, candidateId, &raw) != YIVACY_OK || !raw) {
+    YivacyTokenPathView path{};
+    if (yivacy_session_candidate_token_path(session, candidateId, &path) != YIVACY_OK) {
         return {};
     }
-    BufferPtr buffer(raw);
-    const auto *view = yivacy_buffer_view(buffer.get());
-    std::istringstream input(std::string(reinterpret_cast<const char *>(view->data), view->len));
-    std::string path;
-    // The pinned FFI serializes LearningToken as {code, text, reading: [syllables]}.
-    auto take = [&](char expected) {
-        input >> std::ws;
-        return input.peek() == expected && input.get() == expected;
-    };
-    auto field = [&](const char *name) {
-        std::string key;
-        return input >> std::quoted(key) && key == name && take(':');
-    };
-    if (!take('[')) {
-        return {};
-    }
-    while (take('{')) {
-        std::string code, text, reading;
-        if (!field("code") || !(input >> std::quoted(code)) || !take(',') ||
-            !field("text") || !(input >> std::quoted(text)) || !take(',') ||
-            !field("reading") || !take('[')) {
-            return {};
+    std::string text;
+    for (size_t i = 0; i < path.count; ++i) {
+        const auto &token = path.tokens[i];
+        if (i) {
+            text += " / ";
         }
-        if (!take(']')) {
-            do {
-                std::string syllable;
-                if (!(input >> std::quoted(syllable))) {
-                    return {};
-                }
-                if (!reading.empty()) {
-                    reading += ' ';
-                }
-                reading += syllable;
-            } while (take(','));
-            if (!take(']')) {
-                return {};
+        text += ffi::text(token.text);
+        text += "（";
+        if (!token.reading_count) {
+            text += ffi::text(token.code);
+        }
+        for (size_t j = 0; j < token.reading_count; ++j) {
+            if (j) {
+                text += ' ';
             }
+            text += ffi::text(token.reading[j]);
         }
-        if (!take('}')) {
-            return {};
-        }
-        if (!path.empty()) {
-            path += " / ";
-        }
-        path += text + "（" + (reading.empty() ? code : reading) + "）";
-        if (!take(',')) {
-            break;
-        }
+        text += "）";
     }
-    return take(']') ? path : std::string{};
+    return text;
 }
 
-std::string interruptText(InterruptCommitOption mode, const YivacySnapshotView &view) {
+std::string interruptText(InterruptCommitOption mode, YivacySession *session) {
+    YivacyStr text{};
     if (mode == InterruptCommitOption::None ||
-        view.teardown_policy == YIVACY_TEARDOWN_CANCEL_COMPOSITION) {
+        yivacy_session_interrupt_preview(session, static_cast<uint32_t>(mode), &text) != YIVACY_OK) {
         return {};
     }
-    if (mode != InterruptCommitOption::FirstCandidate || !view.candidates_current ||
-        view.candidate_count == 0) {
-        return view.raw_code;
-    }
-    const auto &first = view.candidates[0];
-    std::string text(view.preedit);
-    text.replace(view.locked_text_utf8_bytes, first.consumed_code_len, first.text);
-    return text;
+    return std::string(ffi::text(text));
 }
 
 namespace {
@@ -458,18 +421,6 @@ std::string engineVersion() {
     return ver ? ver : "";
 }
 
-size_t preeditByteOffset(std::string_view preedit, size_t charIndex) noexcept {
-    for (size_t i = 0; i < preedit.size(); ++i) {
-        if ((static_cast<unsigned char>(preedit[i]) & 0xc0) != 0x80) {
-            if (charIndex == 0) {
-                return i;
-            }
-            --charIndex;
-        }
-    }
-    return preedit.size();
-}
-
 extern "C" bool yivacySystemClock(void * /*user_data*/, YivacyLocalDateTime *out_time) {
     if (!out_time) {
         return false;
@@ -673,7 +624,7 @@ void CandidateWorker::submit(Job job) {
 }
 
 void CandidateWorker::clearPending() {
-    QueryPtr dropped;
+    ffi::Query dropped;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         dropped = std::move(pending_.query);
@@ -686,7 +637,7 @@ void CandidateWorker::waitUntilIdle() {
 }
 
 void CandidateWorker::shutdown() {
-    QueryPtr dropped;
+    ffi::Query dropped;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopping_) {
@@ -715,10 +666,7 @@ void CandidateWorker::runLoop() {
             runningQuery_ = true;
         }
 
-        YivacyCandidateQueryResult *rawResult = nullptr;
-        // yivacy_query_run ALWAYS consumes job.query.
-        const uint32_t rc = yivacy_query_run(job.query.release(), &rawResult);
-        QueryResultPtr result(rawResult);
+        auto [rc, result] = ffi::run(std::move(job.query));
         {
             std::lock_guard<std::mutex> lock(mutex_);
             runningQuery_ = false;

@@ -76,7 +76,6 @@ public:
     YivacySession *ensureSession();
     YivacySession *session() const noexcept { return session_.get(); }
     void resetSession();
-    void cancelComposition();
     void commitInterrupted();
     void destroySession();
     void syncSurroundingText();
@@ -89,13 +88,9 @@ public:
     bool accepts(const QueryTicket &ticket) const noexcept {
         return ticket.session_token == sessionToken_ && ticket.query_seq == querySeq_;
     }
-    bool ensureCurrentCandidates();
-    bool isComposing() const noexcept { return !preedit_.empty(); }
-    std::string_view preedit() const noexcept { return preedit_; }
-
-    void commitComposition();
-    bool needsCandidates() const noexcept { return isComposing() && !candidatesCurrent_; }
-    bool renderSnapshot(SnapshotPtr snapshot);
+    bool isComposing() const noexcept { return generation_.has_value(); }
+    uint64_t generation() const noexcept { return generation_.value_or(0); }
+    void renderSnapshot(ffi::Snapshot snapshot);
     void clearUi();
 
     /// Next-character predictions shown while no composition is active.
@@ -111,20 +106,14 @@ public:
     }
 
 private:
-    void clearCompositionState() noexcept {
-        candidatesCurrent_ = false;
-        preedit_.clear();
-    }
-
     YivacyAddon *addon_;
     fcitx::InputContext *ic_;
-    SessionPtr session_;
+    ffi::Session session_;
     SurroundingContext surrounding_;
     uint64_t engineGeneration_ = 0;
     uint64_t sessionToken_ = 0;
     uint64_t querySeq_ = 0;
-    bool candidatesCurrent_ = false;
-    std::string preedit_;
+    std::optional<uint64_t> generation_;
     bool nextSingleQuoteClosing_ = false;
     bool nextDoubleQuoteClosing_ = false;
 };
@@ -201,26 +190,16 @@ private:
 
     void applyConfig(bool checkEngine = true);
     void openEngineFromConfig(EngineConfigSnapshot snapshot);
-    void destroyAllSessions(bool cancelQueries = false);
+    void destroyAllSessions();
     void syncSurroundingText(fcitx::InputContext *ic);
-    void scheduleCandidateQuery(YivacyState *state);
-    bool applyEdit(YivacyState *state, uint32_t kind, int64_t arg = 0);
-    bool handleComposingKey(fcitx::InputContext *ic,
-                            YivacyState *state,
-                            const fcitx::Key &key,
-                            bool inExtensionMode);
-    bool handleChinesePunctuationKey(YivacyState *state,
-                                     const fcitx::Key &key,
-                                     uint32_t cp,
-                                     bool composing,
-                                     fcitx::KeyEvent &keyEvent);
-    void onWorkerResult(QueryTicket ticket, uint32_t statusCode, QueryResultPtr result);
+    void applyUpdate(YivacyState *state, ffi::Update update);
+    void onWorkerResult(QueryTicket ticket, uint32_t statusCode, ffi::Result result);
 
     fcitx::Instance *instance_;
     fcitx::FactoryFor<YivacyState> factory_;
     YivacyConfig config_;
     LearningStorePtr learningStore_;
-    EnginePtr engine_;
+    ffi::Engine engine_;
     uint64_t engineGeneration_ = 0;
     bool rerankerActive_ = false;
     std::unique_ptr<CandidateWorker> worker_;

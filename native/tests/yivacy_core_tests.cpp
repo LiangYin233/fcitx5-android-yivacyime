@@ -136,23 +136,22 @@ bool candidateHasAttribute(const YivacySnapshot *snap,
     return false;
 }
 
-using yivacy::applyOp;
-using yivacy::applySnap;
+namespace ffi = yivacy::ffi;
 
 uint32_t insertText(YivacySession *session, const char *text) {
-    return applyOp(session, YIVACY_SESSION_OP_EDIT_INSERT_TEXT, 0, text);
+    return ffi::apply(session, {YIVACY_SESSION_OP_EDIT_INSERT_TEXT, 0, 0, text}).status;
 }
 
 uint32_t resetSession(YivacySession *session) {
-    return applyOp(session, YIVACY_SESSION_OP_RESET);
+    return ffi::apply(session, {YIVACY_SESSION_OP_RESET}).status;
 }
 
-yivacy::SnapshotPtr refreshSync(YivacySession *session) {
-    return applySnap(session, YIVACY_SESSION_OP_REFRESH_CANDIDATES);
+ffi::Snapshot refreshSync(YivacySession *session) {
+    return ffi::apply(session, {YIVACY_SESSION_OP_REFRESH_CANDIDATES}, YIVACY_QUERY_SYNC).snapshot;
 }
 
 bool readBufferString(YivacyBuffer *raw, std::string *out) {
-    yivacy::BufferPtr buf(raw);
+    ffi::Buffer buf(raw);
     const YivacyBufferView *view = yivacy_buffer_view(buf.get());
     if (!view || !view->data) {
         return false;
@@ -214,44 +213,74 @@ int testEngineVersionAndParameters(const std::string &dictPath) {
     return 0;
 }
 
-int testInterruptCommit() {
+int testKeyRouting(const std::string &dictPath) {
     using Mode = yivacy::InterruptCommitOption;
-    YivacyCandidateView first{};
-    first.text = "你好";
-    first.code = "nihao";
-    first.consumed_code_len = 5;
-    YivacySnapshotView view{};
-    view.teardown_policy = YIVACY_TEARDOWN_COMMIT_PREEDIT;
-    view.raw_code = view.preedit = "nihoashijie";
-    view.candidates = &first;
-    view.candidate_count = 1;
-    view.candidates_current = true;
-    REQUIRE(yivacy::interruptText(Mode::None, view).empty());
-    REQUIRE(yivacy::interruptText(Mode::Pinyin, view) == "nihoashijie");
-    REQUIRE(yivacy::interruptText(Mode::FirstCandidate, view) == "你好shijie");
+    yivacy::EngineOpenSpec spec;
+    spec.dictionary_path = dictPath;
+    spec.params.reranker_enabled = false;
+    auto opened = yivacy::openYivacyEngine(spec);
+    REQUIRE(opened.engine);
+    auto [rc, session] = ffi::new_session(opened.engine.get());
+    REQUIRE(rc == YIVACY_OK);
+    auto key = [&](uint32_t code) {
+        return ffi::route(session.get(), {code, 0, 0, 9, 0});
+    };
+    REQUIRE(!key(' ').consumed);
+    REQUIRE(key(',').allow_punctuation);
+    for (char ch : std::string("niHao")) {
+        auto edit = key(ch);
+        REQUIRE(edit.status == YIVACY_OK && edit.consumed && edit.snapshot && edit.query);
+    }
+    REQUIRE(yivacy::interruptText(Mode::None, session.get()).empty());
+    REQUIRE(yivacy::interruptText(Mode::Pinyin, session.get()) == "nihao");
+    REQUIRE(yivacy::interruptText(Mode::FirstCandidate, session.get()) == "nihao");
+    auto comma = key(',');
+    REQUIRE(!comma.consumed && comma.allow_punctuation && !comma.snapshot);
+    auto commit = ffi::apply(session.get(), {YIVACY_SESSION_OP_COMMIT_CURRENT});
+    REQUIRE(commit.snapshot && !commit.query);
+    REQUIRE(std::string(yivacy_snapshot_view(commit.snapshot.get())->committed.text) == "你好");
 
-    // A correction must retain the spelling actually typed, not first.code.
-    view.locked_text_utf8_bytes = sizeof("你好") - 1;
-    view.preedit = "你好shijie";
-    view.candidates_current = false;
-    REQUIRE(yivacy::interruptText(Mode::FirstCandidate, view) == "nihoashijie");
-    first.text = "世";
-    first.consumed_code_len = 3;
-    view.candidates_current = true;
-    REQUIRE(yivacy::interruptText(Mode::FirstCandidate, view) == "你好世jie");
-    view.locked_text_utf8_bytes = sizeof("你好世") - 1;
-    view.preedit = "你好世jie";
-    first.text = "界";
-    REQUIRE(yivacy::interruptText(Mode::FirstCandidate, view) == "你好世界");
-    REQUIRE(yivacy::interruptText(Mode::Pinyin, view) == "nihoashijie");
-    view.candidate_count = 0;
-    REQUIRE(yivacy::interruptText(Mode::FirstCandidate, view) == "nihoashijie");
+    // A nine-slot page leaves 0 available for editing, not row ten.
+    REQUIRE(key('n').consumed);
+    auto zero = key('0');
+    REQUIRE(zero.consumed && zero.snapshot);
+    REQUIRE(std::string(yivacy_snapshot_view(zero.snapshot.get())->preedit) == "n0");
+    REQUIRE(key(YIVACY_KEY_ESCAPE).consumed);
 
-    view.locked_text_utf8_bytes = 0;
-    view.raw_code = view.preedit = "uu";
-    view.teardown_policy = YIVACY_TEARDOWN_CANCEL_COMPOSITION;
-    REQUIRE(yivacy::interruptText(Mode::Pinyin, view).empty());
-    REQUIRE(yivacy::interruptText(Mode::FirstCandidate, view).empty());
+    // Pick the partial candidate by its displayed slot, then by the page cursor.
+    for (uint32_t code : {'1', ' '}) {
+        auto input = ffi::apply(session.get(), {YIVACY_SESSION_OP_EDIT_INSERT_TEXT, 0, 0,
+                                                "nihaoshijie"}, YIVACY_QUERY_SYNC);
+        REQUIRE(input.snapshot);
+        const auto *view = yivacy_snapshot_view(input.snapshot.get());
+        uint32_t slot = 0;
+        while (slot < view->candidate_count && std::string_view(view->candidates[slot].text) != "你好") {
+            ++slot;
+        }
+        REQUIRE(slot < view->candidate_count && slot < 9);
+        YivacyKeyEvent event{code, view->generation, 0, 9, 0};
+        if (code == ' ') {
+            event.selected_index = static_cast<uint16_t>(slot);
+        } else {
+            event.key += slot;
+        }
+        auto choice = ffi::route(session.get(), event);
+        REQUIRE(choice.consumed && choice.snapshot && choice.query);
+        REQUIRE(std::string(yivacy_snapshot_view(choice.snapshot.get())->preedit) == "你好shijie");
+        REQUIRE(key(YIVACY_KEY_ESCAPE).consumed);
+    }
+
+    for (char ch : std::string("uusz100")) {
+        REQUIRE(key(ch).consumed);
+    }
+    REQUIRE(!key(',').allow_punctuation);
+    REQUIRE(yivacy::interruptText(Mode::Pinyin, session.get()).empty());
+    REQUIRE(yivacy::interruptText(Mode::FirstCandidate, session.get()).empty());
+    REQUIRE(key(YIVACY_KEY_ESCAPE).consumed);
+    REQUIRE(key('n').consumed);
+    auto enter = key(YIVACY_KEY_ENTER);
+    REQUIRE(enter.consumed && enter.snapshot && !enter.query);
+    REQUIRE(std::string(yivacy_snapshot_view(enter.snapshot.get())->committed.text) == "n");
     return 0;
 }
 
@@ -262,9 +291,8 @@ int testCorePinyinAndPartialSelection(const std::string &dictPath) {
     auto opened = yivacy::openYivacyEngine(spec);
     REQUIRE(opened.engine != nullptr);
 
-    YivacySession *rawSess = nullptr;
-    REQUIRE(yivacy_session_new(opened.engine.get(), &rawSess) == YIVACY_OK);
-    yivacy::SessionPtr session(rawSess);
+    auto [sessionStatus, session] = ffi::new_session(opened.engine.get());
+    REQUIRE(sessionStatus == YIVACY_OK);
 
     // 1. Full pinyin: nihao -> 你好
     REQUIRE(insertText(session.get(), "nihao") == YIVACY_OK);
@@ -278,19 +306,18 @@ int testCorePinyinAndPartialSelection(const std::string &dictPath) {
     REQUIRE(yivacy::candidateTokenPath(session.get(), id) == "你好（ni hao）");
     REQUIRE(yivacy::candidateTokenPath(session.get(), UINT32_MAX).empty());
 
-    yivacy::breakContext(session.get());
-    YivacySnapshot *afterBreak = nullptr;
-    REQUIRE(yivacy_session_snapshot(session.get(), 0, &afterBreak) == YIVACY_OK);
-    snap.reset(afterBreak);
+    auto afterBreak = ffi::apply(session.get(), {YIVACY_SESSION_OP_BREAK_CONTEXT});
+    REQUIRE(afterBreak.snapshot && afterBreak.query);
+    snap = std::move(afterBreak.snapshot);
     REQUIRE(std::string(yivacy_snapshot_view(snap.get())->preedit) == "nihao");
     REQUIRE(!yivacy_snapshot_view(snap.get())->candidates_current);
-    REQUIRE(applyOp(session.get(), YIVACY_SESSION_OP_COMMIT) != YIVACY_OK);
+    REQUIRE(ffi::apply(session.get(), {YIVACY_SESSION_OP_COMMIT}).status != YIVACY_OK);
     snap = refreshSync(session.get());
     REQUIRE(snap && yivacy_snapshot_view(snap.get())->candidates_current);
-    REQUIRE(applyOp(session.get(), YIVACY_SESSION_OP_COMMIT) == YIVACY_OK);
+    REQUIRE(ffi::apply(session.get(), {YIVACY_SESSION_OP_COMMIT_CURRENT}).status == YIVACY_OK);
 
     // Reset session
-    auto resetSnap = applySnap(session.get(), YIVACY_SESSION_OP_RESET);
+    auto resetSnap = ffi::apply(session.get(), {YIVACY_SESSION_OP_RESET}).snapshot;
     REQUIRE(resetSnap != nullptr);
     REQUIRE(yivacy_snapshot_view(resetSnap.get())->status == YIVACY_SNAPSHOT_STATUS_IDLE);
 
@@ -324,14 +351,14 @@ int testCorePinyinAndPartialSelection(const std::string &dictPath) {
     const uint32_t niHaoId = findCandidateIdByText(snap.get(), "你好", &foundNiHao);
     REQUIRE(foundNiHao);
 
-    auto selSnap = applySnap(session.get(), YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED, niHaoId);
+    auto selSnap = ffi::apply(session.get(), {YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED, 0, niHaoId}).snapshot;
     REQUIRE(selSnap != nullptr);
     const auto *selView = yivacy_snapshot_view(selSnap.get());
     REQUIRE(selView != nullptr);
     REQUIRE(selView->candidates_changed);
     REQUIRE(!selView->candidates_current);
     REQUIRE(selView->candidate_count == 0);
-    REQUIRE(applyOp(session.get(), YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED, niHaoId) != YIVACY_OK);
+    REQUIRE(ffi::apply(session.get(), {YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED, 0, niHaoId}).status != YIVACY_OK);
     REQUIRE(std::string(selView->preedit) == "你好shijie");
     REQUIRE(selView->cursor_utf8_bytes == std::string("你好shijie").size());
     REQUIRE(!selView->committed.has_commit);
@@ -339,12 +366,12 @@ int testCorePinyinAndPartialSelection(const std::string &dictPath) {
     REQUIRE(std::string(selView->raw_code) == "nihaoshijie");
     REQUIRE(selView->locked_text_utf8_bytes == sizeof("你好") - 1);
     using Mode = yivacy::InterruptCommitOption;
-    REQUIRE(yivacy::interruptText(Mode::Pinyin, *selView) == "nihaoshijie");
-    REQUIRE(yivacy::interruptText(Mode::FirstCandidate, *selView) == "nihaoshijie");
+    REQUIRE(yivacy::interruptText(Mode::Pinyin, session.get()) == "nihaoshijie");
+    REQUIRE(yivacy::interruptText(Mode::FirstCandidate, session.get()) == "nihaoshijie");
 
     // Backspace after a partial selection restores the full raw code.
     {
-        auto backSnap = applySnap(session.get(), YIVACY_SESSION_OP_EDIT_BACKSPACE);
+        auto backSnap = ffi::apply(session.get(), {YIVACY_SESSION_OP_EDIT_BACKSPACE}).snapshot;
         REQUIRE(backSnap != nullptr);
         const auto *backView = yivacy_snapshot_view(backSnap.get());
         REQUIRE(backView != nullptr);
@@ -357,25 +384,25 @@ int testCorePinyinAndPartialSelection(const std::string &dictPath) {
     const uint32_t refoundId = findCandidateIdByText(snap.get(), "你好", &refoundNiHao);
     REQUIRE(refoundNiHao);
     auto reselectSnap =
-        applySnap(session.get(), YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED, refoundId);
+        ffi::apply(session.get(), {YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED, 0, refoundId}).snapshot;
     REQUIRE(reselectSnap != nullptr);
     REQUIRE(std::string(yivacy_snapshot_view(reselectSnap.get())->preedit) == "你好shijie");
 
     // Cursor move left and verify UTF-8 cursor moves cleanly.
-    auto curSnap = applySnap(session.get(), YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, -6);
+    auto curSnap = ffi::apply(session.get(), {YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, 0, -6}).snapshot;
     REQUIRE(curSnap != nullptr);
     const auto *curView = yivacy_snapshot_view(curSnap.get());
     REQUIRE(curView->cursor_utf8_bytes == std::string("你好").size());
-    REQUIRE(applyOp(session.get(), YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, 6) == YIVACY_OK);
+    REQUIRE(ffi::apply(session.get(), {YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, 0, 6}).status == YIVACY_OK);
 
     snap = refreshSync(session.get());
     REQUIRE(snap != nullptr);
     const auto *refreshed = yivacy_snapshot_view(snap.get());
     REQUIRE(refreshed->candidate_count > 0);
-    REQUIRE(yivacy::interruptText(Mode::FirstCandidate, *refreshed) ==
+    REQUIRE(yivacy::interruptText(Mode::FirstCandidate, session.get()) ==
             std::string("你好") + refreshed->candidates[0].text +
                 std::string("shijie").substr(refreshed->candidates[0].consumed_code_len));
-    auto commitSnap = applySnap(session.get(), YIVACY_SESSION_OP_COMMIT);
+    auto commitSnap = ffi::apply(session.get(), {YIVACY_SESSION_OP_COMMIT_CURRENT}).snapshot;
     REQUIRE(commitSnap != nullptr);
     const auto *commitView = yivacy_snapshot_view(commitSnap.get());
     REQUIRE(commitView->committed.has_commit);
@@ -407,9 +434,8 @@ int testFuzzyAndOpenCCAndExtensions(const std::string &dictPath) {
         auto opened = yivacy::openYivacyEngine(spec);
         REQUIRE(opened.engine != nullptr);
 
-        YivacySession *rawSess = nullptr;
-        REQUIRE(yivacy_session_new(opened.engine.get(), &rawSess) == YIVACY_OK);
-        yivacy::SessionPtr session(rawSess);
+        auto [sessionStatus, session] = ffi::new_session(opened.engine.get());
+        REQUIRE(sessionStatus == YIVACY_OK);
 
         // Fuzzy: zidao -> 知道 (with zh <-> z enabled)
         REQUIRE(insertText(session.get(), "zidao") == YIVACY_OK);
@@ -488,16 +514,15 @@ int testAsyncWorkerCancellation(const std::string &dictPath) {
     auto opened = yivacy::openYivacyEngine(spec);
     REQUIRE(opened.engine != nullptr);
 
-    YivacySession *rawSess = nullptr;
-    REQUIRE(yivacy_session_new(opened.engine.get(), &rawSess) == YIVACY_OK);
-    yivacy::SessionPtr session(rawSess);
+    auto [sessionStatus, session] = ffi::new_session(opened.engine.get());
+    REQUIRE(sessionStatus == YIVACY_OK);
 
     std::mutex mu;
     std::condition_variable cv;
-    std::vector<std::pair<uint64_t, yivacy::QueryResultPtr>> completed;
+    std::vector<std::pair<uint64_t, ffi::Result>> completed;
 
     yivacy::CandidateWorker worker([&](yivacy::QueryTicket ticket, uint32_t rc,
-                                       yivacy::QueryResultPtr res) {
+                                       ffi::Result res) {
         std::lock_guard<std::mutex> lock(mu);
         if (rc == YIVACY_OK && res) {
             completed.emplace_back(ticket.query_seq, std::move(res));
@@ -509,11 +534,9 @@ int testAsyncWorkerCancellation(const std::string &dictPath) {
     const char *keys = "nihao";
     uint64_t lastSeq = 0;
     for (size_t i = 0; i < 5; ++i) {
-        REQUIRE(applyOp(session.get(), YIVACY_SESSION_OP_EDIT_CHAR,
-                        static_cast<unsigned char>(keys[i])) == YIVACY_OK);
-        YivacyCandidateQuery *q = nullptr;
-        REQUIRE(yivacy_session_prepare_query(session.get(), &q) == YIVACY_OK);
-        worker.submit({{1, 1, ++lastSeq}, yivacy::QueryPtr(q)});
+        auto edit = ffi::route(session.get(), {static_cast<uint32_t>(keys[i])});
+        REQUIRE(edit.status == YIVACY_OK && edit.query && edit.snapshot);
+        worker.submit({{1, 1, ++lastSeq}, std::move(edit.query)});
     }
 
     // Wait for latest query seq == 5 to complete.
@@ -525,17 +548,12 @@ int testAsyncWorkerCancellation(const std::string &dictPath) {
 
     bool appliedLatest = false;
     for (auto &[seq, res] : completed) {
-        bool applied = false;
-        YivacySnapshot *snapRaw = nullptr;
-        REQUIRE(yivacy_session_apply_query(session.get(), res.release(), &applied, &snapRaw) ==
-                YIVACY_OK);
-        yivacy::SnapshotPtr snap(snapRaw);
+        auto [status, snap] = ffi::publish(session.get(), std::move(res));
+        REQUIRE(status == YIVACY_OK);
         if (seq < lastSeq) {
-            REQUIRE(!applied);
-            REQUIRE(snap == nullptr);
+            REQUIRE(!snap);
         } else {
-            REQUIRE(applied);
-            REQUIRE(snap != nullptr);
+            REQUIRE(snap);
             REQUIRE(snapshotHasCandidateText(snap.get(), "你好"));
             appliedLatest = true;
         }
@@ -543,36 +561,30 @@ int testAsyncWorkerCancellation(const std::string &dictPath) {
     REQUIRE(appliedLatest);
     worker.shutdown();
 
-    // A selection key refreshes the new composition before an outstanding query runs.
-    REQUIRE(insertText(session.get(), "shijie") == YIVACY_OK);
-    YivacyCandidateQuery *pending = nullptr;
-    REQUIRE(yivacy_session_prepare_query(session.get(), &pending) == YIVACY_OK);
-    yivacy::QueryPtr query(pending);
-    auto current = refreshSync(session.get());
-    REQUIRE(current && yivacy_snapshot_view(current.get())->candidates_current);
-    auto committed = applySnap(session.get(), YIVACY_SESSION_OP_COMMIT);
-    REQUIRE(committed && yivacy_snapshot_view(committed.get())->committed.has_commit);
-    REQUIRE(std::string(yivacy_snapshot_view(committed.get())->committed.text) == "你好世界");
-    YivacyCandidateQueryResult *late = nullptr;
-    REQUIRE(yivacy_query_run(query.release(), &late) == YIVACY_OK);
-    REQUIRE(late == nullptr);
+    // Cursor moves retain the pending query. Space resolves it synchronously.
+    auto pending = ffi::apply(session.get(), {YIVACY_SESSION_OP_EDIT_INSERT_TEXT, 0, 0, "shijie"});
+    REQUIRE(pending.query);
+    auto cursor = ffi::route(session.get(), {YIVACY_KEY_LEFT});
+    REQUIRE(cursor.snapshot && !cursor.query);
+    REQUIRE(!ffi::route(session.get(), {YIVACY_KEY_END}).query);
+    auto selected = ffi::route(session.get(), {' ', 0, 0, 9, 0});
+    REQUIRE(selected.consumed && selected.snapshot && !selected.query);
+    const auto &commit = yivacy_snapshot_view(selected.snapshot.get())->committed;
+    REQUIRE(commit.has_commit && std::string(commit.text) == "你好世界");
+    auto late = ffi::run(std::move(pending.query));
+    REQUIRE(late.status == YIVACY_OK && !late.value);
     return 0;
 }
 
 #if YIVACY_ENABLE_RERANKER
-int runQueryAndCheckOnnx(YivacySession *session) {
-    YivacyCandidateQuery *q = nullptr;
-    REQUIRE(yivacy_session_prepare_query(session, &q) == YIVACY_OK);
-    YivacyCandidateQueryResult *r = nullptr;
-    REQUIRE(yivacy_query_run(q, &r) == YIVACY_OK);
-    REQUIRE(r != nullptr);
-
-    YivacySnapshot *snapRaw = nullptr;
-    REQUIRE(yivacy_session_apply_query(session, r, nullptr, &snapRaw) == YIVACY_OK);
-    yivacy::SnapshotPtr snap(snapRaw);
-    REQUIRE(snap != nullptr);
+int runQueryAndCheckOnnx(YivacySession *session, const char *text) {
+    auto edit = ffi::apply(session, {YIVACY_SESSION_OP_EDIT_INSERT_TEXT, 0, 0, text});
+    REQUIRE(edit.status == YIVACY_OK && edit.query);
+    auto [rc, result] = ffi::run(std::move(edit.query));
+    REQUIRE(rc == YIVACY_OK && result);
+    auto [status, snap] = ffi::publish(session, std::move(result));
+    REQUIRE(status == YIVACY_OK && snap);
     const auto *view = yivacy_snapshot_view(snap.get());
-    REQUIRE(view != nullptr);
     REQUIRE(view->candidate_count > 0);
     for (size_t i = 0; i < view->candidate_count; ++i) {
         if ((view->candidates[i].attributes_mask & YIVACY_CANDIDATE_ATTR_ONNX) != 0) {
@@ -604,22 +616,19 @@ int testNeuralRerankerLongSentenceAndLeftContext(const std::string &dictPath) {
     REQUIRE(opened.engine != nullptr);
     REQUIRE(opened.reranker_active);
 
-    YivacySession *rawSess = nullptr;
-    REQUIRE(yivacy_session_new(opened.engine.get(), &rawSess) == YIVACY_OK);
-    yivacy::SessionPtr session(rawSess);
+    auto [sessionStatus, session] = ffi::new_session(opened.engine.get());
+    REQUIRE(sessionStatus == YIVACY_OK);
 
     // 1. Long sentence (>= 12 code len, >= 4 chars): triggers ONNX neural reranking.
-    REQUIRE(insertText(session.get(), "jintiantianqizhenbucuo") == YIVACY_OK);
-    if (runQueryAndCheckOnnx(session.get()) != 0) {
+    if (runQueryAndCheckOnnx(session.get(), "jintiantianqizhenbucuo") != 0) {
         return 1;
     }
 
     // 2. Set left context via external surrounding-text API, then rerank another long sentence.
-    REQUIRE(applyOp(session.get(), YIVACY_SESSION_OP_COMMIT) == YIVACY_OK);
+    REQUIRE(ffi::apply(session.get(), {YIVACY_SESSION_OP_COMMIT_CURRENT}).status == YIVACY_OK);
     REQUIRE(yivacy_session_set_left_context(session.get(), "今天天气真不错，",
                                             YIVACY_LEFT_CONTEXT_PROVIDED) == YIVACY_OK);
-    REQUIRE(insertText(session.get(), "womenyiqiqugongyuanba") == YIVACY_OK);
-    return runQueryAndCheckOnnx(session.get());
+    return runQueryAndCheckOnnx(session.get(), "womenyiqiqugongyuanba");
 }
 #endif
 
@@ -757,26 +766,24 @@ int testLearningStorePersistenceAndMaintenance(const std::string &dictPath) {
         REQUIRE(opened.error_code == YIVACY_OK);
         REQUIRE(opened.engine != nullptr);
 
-        YivacySession *rawSess = nullptr;
-        REQUIRE(yivacy_session_new(opened.engine.get(), &rawSess) == YIVACY_OK);
-        yivacy::SessionPtr session(rawSess);
+        auto [sessionStatus, session] = ffi::new_session(opened.engine.get());
+        REQUIRE(sessionStatus == YIVACY_OK);
 
         REQUIRE(insertText(session.get(), "nihao") == YIVACY_OK);
         auto snap = refreshSync(session.get());
         REQUIRE(snap != nullptr);
-        REQUIRE(applyOp(session.get(), YIVACY_SESSION_OP_COMMIT) == YIVACY_OK);
+        REQUIRE(ffi::apply(session.get(), {YIVACY_SESSION_OP_COMMIT_CURRENT}).status == YIVACY_OK);
         yivacy::SurroundingContext context;
         REQUIRE(context.committed("你好") == "你好");
         context.sync(session.get(), "你好");
         context.sync(session.get(), "你好");
         REQUIRE(insertText(session.get(), "shijie") == YIVACY_OK);
         REQUIRE(refreshSync(session.get()) != nullptr);
-        REQUIRE(applyOp(session.get(), YIVACY_SESSION_OP_COMMIT) == YIVACY_OK);
+        REQUIRE(ffi::apply(session.get(), {YIVACY_SESSION_OP_COMMIT_CURRENT}).status == YIVACY_OK);
         REQUIRE(yivacy_learning_store_flush(store.get()) == YIVACY_OK);
-        YivacyPrediction *rawPrediction = nullptr;
-        REQUIRE(yivacy_engine_predict_next(opened.engine.get(), "你好", 5, &rawPrediction) == YIVACY_OK);
-        yivacy::PredictionPtr prediction(rawPrediction);
-        const auto *view = yivacy_prediction_view(prediction.get());
+        auto prediction = ffi::predict(opened.engine.get(), "你好", 5);
+        REQUIRE(prediction.status == YIVACY_OK);
+        const auto *view = yivacy_prediction_view(prediction.value.get());
         REQUIRE(view && view->count == 1);
         REQUIRE(std::string(view->predictions[0].text) == "世界");
         REQUIRE(context.committed("世界") == "你好世界");
@@ -784,21 +791,21 @@ int testLearningStorePersistenceAndMaintenance(const std::string &dictPath) {
         context.sync(session.get(), "外部编辑");
         REQUIRE(insertText(session.get(), "jintian") == YIVACY_OK);
         REQUIRE(refreshSync(session.get()) != nullptr);
-        REQUIRE(applyOp(session.get(), YIVACY_SESSION_OP_COMMIT) == YIVACY_OK);
+        REQUIRE(ffi::apply(session.get(), {YIVACY_SESSION_OP_COMMIT_CURRENT}).status == YIVACY_OK);
         REQUIRE(yivacy_learning_store_flush(store.get()) == YIVACY_OK);
-        REQUIRE(yivacy_engine_predict_next(opened.engine.get(), "世界", 5, &rawPrediction) == YIVACY_OK);
-        prediction.reset(rawPrediction);
-        REQUIRE(yivacy_prediction_view(prediction.get())->count == 0);
+        prediction = ffi::predict(opened.engine.get(), "世界", 5);
+        REQUIRE(prediction.status == YIVACY_OK);
+        REQUIRE(yivacy_prediction_view(prediction.value.get())->count == 0);
 
         // An externally committed punctuation mark must break the 今天 → 天气 pair.
         yivacy::breakContext(session.get());
         REQUIRE(insertText(session.get(), "tianqi") == YIVACY_OK);
         REQUIRE(refreshSync(session.get()) != nullptr);
-        REQUIRE(applyOp(session.get(), YIVACY_SESSION_OP_COMMIT) == YIVACY_OK);
+        REQUIRE(ffi::apply(session.get(), {YIVACY_SESSION_OP_COMMIT_CURRENT}).status == YIVACY_OK);
         REQUIRE(yivacy_learning_store_flush(store.get()) == YIVACY_OK);
-        REQUIRE(yivacy_engine_predict_next(opened.engine.get(), "今天", 5, &rawPrediction) == YIVACY_OK);
-        prediction.reset(rawPrediction);
-        REQUIRE(yivacy_prediction_view(prediction.get())->count == 0);
+        prediction = ffi::predict(opened.engine.get(), "今天", 5);
+        REQUIRE(prediction.status == YIVACY_OK);
+        REQUIRE(yivacy_prediction_view(prediction.value.get())->count == 0);
 
         // Two rapid commits can be acknowledged separately or together.
         context.sync(session.get(), "");
@@ -927,21 +934,8 @@ int testConfigParameterCombinations(const std::string &dictPath) {
 }
 
 int testPreeditCursor(const std::string &dictPath) {
-    using yivacy::preeditByteOffset;
     const std::string mixed = "你好shijie";
     const size_t lockedBytes = sizeof("你好") - 1;
-    REQUIRE(preeditByteOffset("", 3) == 0);
-    REQUIRE(preeditByteOffset("nihao", 2) == 2);
-    REQUIRE(preeditByteOffset("nihao", 5) == 5);
-    REQUIRE(preeditByteOffset("nihao", 20) == 5);
-    REQUIRE(preeditByteOffset(mixed, 0) == 0);
-    REQUIRE(preeditByteOffset(mixed, 1) == 3);
-    REQUIRE(preeditByteOffset(mixed, 2) == lockedBytes);
-    REQUIRE(preeditByteOffset(mixed, 5) == lockedBytes + 3);
-    REQUIRE(preeditByteOffset(mixed, 100) == mixed.size());
-    REQUIRE(preeditByteOffset("😀a", 1) == 4);
-    REQUIRE(preeditByteOffset("😀a", 2) == 5);
-
     // End-to-end session cursor movement with partial selection & extension mode.
     yivacy::EngineOpenSpec spec;
     spec.dictionary_path = dictPath;
@@ -949,14 +943,12 @@ int testPreeditCursor(const std::string &dictPath) {
     auto opened = yivacy::openYivacyEngine(spec);
     REQUIRE(opened.engine != nullptr);
 
-    YivacySession *rawSess = nullptr;
-    REQUIRE(yivacy_session_new(opened.engine.get(), &rawSess) == YIVACY_OK);
-    yivacy::SessionPtr session(rawSess);
+    auto [sessionStatus, session] = ffi::new_session(opened.engine.get());
+    REQUIRE(sessionStatus == YIVACY_OK);
 
     REQUIRE(insertText(session.get(), "nihaoshijie") == YIVACY_OK);
-    auto moveTo = [&](size_t offset) {
-        return applySnap(session.get(), YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO,
-                         static_cast<int64_t>(offset));
+    auto moveTo = [&](int64_t index) {
+        return ffi::apply(session.get(), {YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO_CHAR, 0, index}).snapshot;
     };
     auto moved = moveTo(5);
     REQUIRE(moved && yivacy_snapshot_view(moved.get())->cursor_utf8_bytes == 5);
@@ -969,17 +961,17 @@ int testPreeditCursor(const std::string &dictPath) {
     const uint32_t niHaoId = findCandidateIdByText(candSnap.get(), "你好", &foundNiHao);
     REQUIRE(foundNiHao);
 
-    auto selSnap = applySnap(session.get(), YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED, niHaoId);
+    auto selSnap = ffi::apply(session.get(), {YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED, 0, niHaoId}).snapshot;
     REQUIRE(selSnap != nullptr);
     const auto *selView = yivacy_snapshot_view(selSnap.get());
     REQUIRE(std::string(selView->preedit) == mixed);
     REQUIRE(selView->cursor_utf8_bytes == mixed.size());
 
-    moved = moveTo(preeditByteOffset(mixed, 5));
+    moved = moveTo(5);
     REQUIRE(moved && yivacy_snapshot_view(moved.get())->cursor_utf8_bytes == lockedBytes + 3);
     // Both a click inside the locked prefix and Home stop at the editable boundary.
     for (size_t index : {1u, 0u}) {
-        moved = moveTo(preeditByteOffset(mixed, index));
+        moved = moveTo(index);
         REQUIRE(moved && yivacy_snapshot_view(moved.get())->cursor_utf8_bytes == lockedBytes);
     }
 
@@ -1019,9 +1011,8 @@ int testCandidateActionsAndPredictions(const std::string &dictPath) {
         auto opened = yivacy::openYivacyEngine(spec);
         REQUIRE(opened.engine != nullptr);
 
-        YivacySession *rawSess = nullptr;
-        REQUIRE(yivacy_session_new(opened.engine.get(), &rawSess) == YIVACY_OK);
-        yivacy::SessionPtr session(rawSess);
+        auto [sessionStatus, session] = ffi::new_session(opened.engine.get());
+        REQUIRE(sessionStatus == YIVACY_OK);
 
         REQUIRE(insertText(session.get(), "nihao") == YIVACY_OK);
         auto snap = refreshSync(session.get());
@@ -1032,16 +1023,14 @@ int testCandidateActionsAndPredictions(const std::string &dictPath) {
 
         // Pin is a toggle: applying it twice pins and then unpins.
         for (int i = 0; i < 2; ++i) {
-            YivacyBuffer *rawResult = nullptr;
-            REQUIRE(yivacy_session_candidate_action(
-                        session.get(), niHaoId, YIVACY_CANDIDATE_ACTION_PIN, 0, &rawResult) ==
-                    YIVACY_OK);
-            std::string resultJson;
-            REQUIRE(readBufferString(rawResult, &resultJson));
-            REQUIRE(resultJson.find(R"("code":"nihao")") != std::string::npos);
-            REQUIRE(resultJson.find(R"("text":"你好")") != std::string::npos);
-            snap = refreshSync(session.get());
-            REQUIRE(snap != nullptr);
+            auto pin = ffi::candidate_action(session.get(), niHaoId, YIVACY_CANDIDATE_ACTION_PIN);
+            REQUIRE(pin.status == YIVACY_OK && pin.snapshot && pin.query);
+            REQUIRE(yivacy_snapshot_view(pin.snapshot.get())->candidate_count == 0);
+            auto result = ffi::run(std::move(pin.query));
+            REQUIRE(result.status == YIVACY_OK && result.value);
+            auto published = ffi::publish(session.get(), std::move(result.value));
+            REQUIRE(published.status == YIVACY_OK && published.value);
+            snap = std::move(published.value);
             REQUIRE(snapshotHasCandidateText(snap.get(), "你好"));
             REQUIRE(candidateHasAttribute(snap.get(), "你好", YIVACY_CANDIDATE_ATTR_PINNED) ==
                     (i == 0));
@@ -1049,34 +1038,19 @@ int testCandidateActionsAndPredictions(const std::string &dictPath) {
             REQUIRE(foundNiHao);
         }
 
-        // Adjust count adds and removes stored usage without hiding the candidate.
-        {
-            YivacyBuffer *rawResult = nullptr;
-            REQUIRE(yivacy_session_candidate_action(
-                        session.get(), niHaoId, YIVACY_CANDIDATE_ACTION_ADJUST_COUNT, 1,
-                        &rawResult) == YIVACY_OK);
-            std::string resultJson;
-            REQUIRE(readBufferString(rawResult, &resultJson));
-            REQUIRE(resultJson.find(R"("code":"nihao")") != std::string::npos);
-            REQUIRE(resultJson.find(R"("text":"你好")") != std::string::npos);
-
-            REQUIRE(yivacy_session_candidate_action(
-                        session.get(), niHaoId, YIVACY_CANDIDATE_ACTION_ADJUST_COUNT, -1,
-                        nullptr) == YIVACY_OK);
-            snap = refreshSync(session.get());
-            REQUIRE(snap != nullptr);
-            REQUIRE(snapshotHasCandidateText(snap.get(), "你好"));
-            niHaoId = findCandidateIdByText(snap.get(), "你好", &foundNiHao);
+        for (int delta : {1, -1}) {
+            auto update = ffi::candidate_action(session.get(), niHaoId,
+                YIVACY_CANDIDATE_ACTION_ADJUST_COUNT, delta, YIVACY_QUERY_SYNC);
+            REQUIRE(update.status == YIVACY_OK && update.snapshot);
+            niHaoId = findCandidateIdByText(update.snapshot.get(), "你好", &foundNiHao);
             REQUIRE(foundNiHao);
         }
 
         // Block hides the candidate from the next query.
         {
-            REQUIRE(yivacy_session_candidate_action(
-                        session.get(), niHaoId, YIVACY_CANDIDATE_ACTION_BLOCK, 0, nullptr) ==
-                    YIVACY_OK);
-            snap = refreshSync(session.get());
-            REQUIRE(snap != nullptr);
+            snap = ffi::candidate_action(session.get(), niHaoId, YIVACY_CANDIDATE_ACTION_BLOCK,
+                                         0, YIVACY_QUERY_SYNC).snapshot;
+            REQUIRE(snap);
             REQUIRE(!snapshotHasCandidateText(snap.get(), "你好"));
 
             REQUIRE(learningStoreExec(
@@ -1087,19 +1061,14 @@ int testCandidateActionsAndPredictions(const std::string &dictPath) {
             REQUIRE(snapshotHasCandidateText(snap.get(), "你好"));
         }
 
-        // Delete removes the permanent user entry and reports its row count.
-        bool reFound = false;
-        const uint32_t deleteId = findCandidateIdByText(snap.get(), "你好", &reFound);
-        REQUIRE(reFound);
-        {
-            YivacyBuffer *rawResult = nullptr;
-            REQUIRE(yivacy_session_candidate_action(
-                        session.get(), deleteId, YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY, 0,
-                        &rawResult) == YIVACY_OK);
-            std::string resultJson;
-            REQUIRE(readBufferString(rawResult, &resultJson));
-            REQUIRE(resultJson.find(R"("deleted_entries":1)") != std::string::npos);
-        }
+        // The dictionary candidate survives deletion of its permanent user entry.
+        const auto deleteId = findCandidateIdByText(snap.get(), "你好", &foundNiHao);
+        REQUIRE(foundNiHao);
+        auto removed = ffi::candidate_action(session.get(), deleteId,
+            YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY, 0, YIVACY_QUERY_SYNC);
+        REQUIRE(removed.status == YIVACY_OK && removed.snapshot);
+        REQUIRE(snapshotHasCandidateText(removed.snapshot.get(), "你好"));
+        REQUIRE(!candidateHasAttribute(removed.snapshot.get(), "你好", YIVACY_CANDIDATE_ATTR_USER));
         REQUIRE(yivacy_learning_store_flush(store.get()) == YIVACY_OK);
         std::filesystem::remove_all(tmpDir, ec);
     }
@@ -1121,10 +1090,8 @@ int testCandidateActionsAndPredictions(const std::string &dictPath) {
             REQUIRE(opened.engine != nullptr);
             REQUIRE(opened.reranker_active);
 
-            YivacyPrediction *raw = nullptr;
-            REQUIRE(yivacy_engine_predict_next(opened.engine.get(), "今天天气", 5, &raw) ==
-                    YIVACY_OK);
-            yivacy::PredictionPtr prediction(raw);
+            auto [status, prediction] = ffi::predict(opened.engine.get(), "今天天气", 5);
+            REQUIRE(status == YIVACY_OK);
             const auto *view = yivacy_prediction_view(prediction.get());
             REQUIRE(view != nullptr);
             REQUIRE(view->count > 0);
@@ -1133,10 +1100,8 @@ int testCandidateActionsAndPredictions(const std::string &dictPath) {
                 REQUIRE(view->predictions[i].text != nullptr);
             }
 
-            YivacyPrediction *emptyRaw = nullptr;
-            REQUIRE(yivacy_engine_predict_next(opened.engine.get(), "今天天气", 0, &emptyRaw) ==
-                    YIVACY_OK);
-            yivacy::PredictionPtr empty(emptyRaw);
+            auto [emptyStatus, empty] = ffi::predict(opened.engine.get(), "今天天气", 0);
+            REQUIRE(emptyStatus == YIVACY_OK);
             REQUIRE(empty != nullptr);
             REQUIRE(yivacy_prediction_view(empty.get())->count == 0);
         }
@@ -1189,8 +1154,6 @@ int testPunctuationMapping() {
 } // namespace
 
 int main() {
-    if (testInterruptCommit() != 0) return 1;
-    std::cout << "[PASS] testInterruptCommit\n";
     if (testPunctuationMapping() != 0) return 1;
     std::cout << "[PASS] testPunctuationMapping\n";
 
@@ -1203,6 +1166,9 @@ int main() {
 
     if (testEngineVersionAndParameters(dictPath) != 0) return 1;
     std::cout << "[PASS] testEngineVersionAndParameters\n";
+
+    if (testKeyRouting(dictPath) != 0) return 1;
+    std::cout << "[PASS] testKeyRouting\n";
 
     if (testCorePinyinAndPartialSelection(dictPath) != 0) return 1;
     std::cout << "[PASS] testCorePinyinAndPartialSelection\n";

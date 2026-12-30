@@ -56,94 +56,52 @@ std::string formatFfiError(uint32_t code) {
     return out;
 }
 
-// True when the preedit has entered the engine's `uu` extension namespace,
-// where digits are query input instead of candidate selection keys.
-bool startsWithExtensionPrefix(std::string_view sv) {
-    return sv.size() >= 2 && (sv[0] == 'u' || sv[0] == 'U') &&
-           (sv[1] == 'u' || sv[1] == 'U');
-}
+constexpr uint16_t kPageSize = 9;
 
-bool isComposingInputChar(uint32_t cp, bool inExtensionMode = false) {
-    if ((cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') ||
-        (cp >= '0' && cp <= '9')) {
-        return true;
+uint32_t logicalKey(const fcitx::Key &key) {
+    switch (key.sym()) {
+    case FcitxKey_BackSpace: return YIVACY_KEY_BACKSPACE;
+    case FcitxKey_Delete: return YIVACY_KEY_DELETE;
+    case FcitxKey_Left: return YIVACY_KEY_LEFT;
+    case FcitxKey_Right: return YIVACY_KEY_RIGHT;
+    case FcitxKey_Home: return YIVACY_KEY_HOME;
+    case FcitxKey_End: return YIVACY_KEY_END;
+    case FcitxKey_Escape: return YIVACY_KEY_ESCAPE;
+    case FcitxKey_Return:
+    case FcitxKey_KP_Enter: return YIVACY_KEY_ENTER;
+    default: return fcitx::Key::keySymToUnicode(key.sym());
     }
-    if (inExtensionMode && (cp == '.' || cp == '-')) {
-        return true;
-    }
-    return cp == '\'';
 }
 
 template <typename List = fcitx::CommonCandidateList, typename... Args>
 std::unique_ptr<List> makeCandidateList(Args &&...args) {
     auto list = std::make_unique<List>(std::forward<Args>(args)...);
-    list->setPageSize(9);
+    list->setPageSize(kPageSize);
     list->setSelectionKey(fcitx::Key::keyListFromString("1 2 3 4 5 6 7 8 9"));
     list->setLayoutHint(fcitx::CandidateLayoutHint::Horizontal);
     list->setCursorIncludeUnselected(false);
     return list;
 }
 
-bool handleCandidateListKey(fcitx::InputContext *ic,
-                            const fcitx::Key &key,
-                            fcitx::CandidateList *list,
-                            bool inExtensionMode,
-                            YivacyState *state) {
-    const bool hasCandidates = list && !list->empty();
-    if (key.check(FcitxKey_space)) {
-        if (hasCandidates) {
-            const int cursor = list->cursorIndex();
-            list->candidate(cursor >= 0 && cursor < list->size() ? cursor : 0).select(ic);
-        } else {
-            state->commitComposition();
+bool navigateCandidates(const fcitx::Key &key, fcitx::CommonCandidateList *list) {
+    if (key.check(FcitxKey_Page_Up)) {
+        if (list && list->hasPrev()) {
+            list->prev();
         }
-        return true;
-    }
-
-    const bool tab = key.check(FcitxKey_Tab);
-    const bool pageUp = key.check(FcitxKey_Page_Up);
-    const bool pageDown = key.check(FcitxKey_Page_Down);
-    if (tab || pageUp || pageDown) {
-        if (hasCandidates) {
-            if (tab) {
-                if (auto *movable = list->toCursorMovable()) {
-                    movable->nextCandidate();
-                }
-            } else if (auto *pageable = list->toPageable()) {
-                if (pageUp && pageable->hasPrev()) {
-                    pageable->prev();
-                } else if (pageDown && pageable->hasNext()) {
-                    pageable->next();
-                }
-            }
-            ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+    } else if (key.check(FcitxKey_Page_Down)) {
+        if (list && list->hasNext()) {
+            list->next();
         }
-        return true;
-    }
-
-    if (!hasCandidates) {
+    } else if (key.check(FcitxKey_Tab) || (list && key.check(FcitxKey_Down))) {
+        if (list) {
+            list->nextCandidate();
+        }
+    } else if (list && key.check(FcitxKey_Up)) {
+        list->prevCandidate();
+    } else {
         return false;
     }
-    const bool up = key.check(FcitxKey_Up);
-    if (up || key.check(FcitxKey_Down)) {
-        if (auto *movable = list->toCursorMovable()) {
-            if (up) {
-                movable->prevCandidate();
-            } else {
-                movable->nextCandidate();
-            }
-            ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
-        }
-        return true;
-    }
-    if (!inExtensionMode && key.isDigit()) {
-        const int idx = key.digitSelection();
-        if (idx >= 0 && idx < list->size()) {
-            list->candidate(idx).select(ic);
-            return true;
-        }
-    }
-    return false;
+    return true;
 }
 
 #if YIVACY_ENABLE_RERANKER
@@ -427,13 +385,12 @@ YivacySession *YivacyState::ensureSession() {
         clearUi();
     }
     destroySession();
-    YivacySession *raw = nullptr;
-    const uint32_t rc = yivacy_session_new(addon_->engineHandle(), &raw);
-    if (rc != YIVACY_OK || !raw) {
+    auto [rc, session] = ffi::new_session(addon_->engineHandle());
+    if (rc != YIVACY_OK) {
         FCITX_ERROR() << "yivacy_session_new failed: " << formatFfiError(rc);
         return nullptr;
     }
-    session_.reset(raw);
+    session_ = std::move(session);
     engineGeneration_ = addon_->engineGeneration();
     sessionToken_ = nextSessionToken();
     querySeq_ = 0;
@@ -441,19 +398,10 @@ YivacySession *YivacyState::ensureSession() {
 }
 
 void YivacyState::commitInterrupted() {
-    const auto mode = *addon_->config().interruptCommit;
-    if (!isComposing() || mode == InterruptCommitOption::None) {
+    if (!isComposing()) {
         return;
     }
-    const uint32_t flags = mode == InterruptCommitOption::Pinyin
-                               ? YIVACY_SNAPSHOT_FLAG_OMIT_CANDIDATES
-                               : 0;
-    YivacySnapshot *raw = nullptr;
-    if (yivacy_session_snapshot(session_.get(), flags, &raw) != YIVACY_OK) {
-        return;
-    }
-    const SnapshotPtr snapshot(raw);
-    const auto text = interruptText(mode, *yivacy_snapshot_view(snapshot.get()));
+    const auto text = interruptText(*addon_->config().interruptCommit, session_.get());
     if (!text.empty()) {
         ic_->commitString(text);
     }
@@ -463,21 +411,15 @@ void YivacyState::resetSession() {
     surrounding_ = {};
     ++querySeq_;
     if (session_) {
-        applyOp(session_.get(), YIVACY_SESSION_OP_RESET);
+        (void)ffi::apply(session_.get(), {YIVACY_SESSION_OP_RESET, 0, 0, nullptr});
     }
-    clearUi();
-}
-
-void YivacyState::cancelComposition() {
-    ++querySeq_;
-    applyOp(session_.get(), YIVACY_SESSION_OP_CANCEL);
     clearUi();
 }
 
 void YivacyState::destroySession() {
     surrounding_ = {};
     ++querySeq_;
-    clearCompositionState();
+    generation_.reset();
     session_.reset();
     engineGeneration_ = 0;
     sessionToken_ = 0;
@@ -489,7 +431,7 @@ bool YivacyState::hasPredictions() const {
 }
 
 void YivacyState::clearUi() {
-    clearCompositionState();
+    generation_.reset();
     if (!ic_) {
         return;
     }
@@ -498,31 +440,13 @@ void YivacyState::clearUi() {
     ic_->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
 }
 
-bool YivacyState::ensureCurrentCandidates() {
-    if (candidatesCurrent_) {
-        return true;
-    }
-    // A selection key can overtake the worker. Retire its ticket before resolving
-    // the current input so its completion cannot replace the selected list.
-    ++querySeq_;
-    return renderSnapshot(applySnap(session_.get(), YIVACY_SESSION_OP_REFRESH_CANDIDATES)) &&
-           candidatesCurrent_;
-}
-
-void YivacyState::commitComposition() {
-    if (ensureCurrentCandidates()) {
-        renderSnapshot(applySnap(session_.get(), YIVACY_SESSION_OP_COMMIT));
-    }
-}
-
-bool YivacyState::renderSnapshot(SnapshotPtr snapshot) {
+void YivacyState::renderSnapshot(ffi::Snapshot snapshot) {
     if (!snapshot) {
-        return false;
+        return;
     }
     const auto *view = yivacy_snapshot_view(snapshot.get());
     std::string predictionContext;
-    if (view->committed.has_commit && view->committed.text &&
-        view->committed.text[0] != '\0') {
+    if (view->committed.has_commit) {
         const auto flags = ic_->capabilityFlags();
         if (!flags.testAny(fcitx::CapabilityFlag::PasswordOrSensitive) &&
             flags.test(fcitx::CapabilityFlag::SurroundingText)) {
@@ -534,17 +458,15 @@ bool YivacyState::renderSnapshot(SnapshotPtr snapshot) {
     }
 
     auto &panel = ic_->inputPanel();
-    if (view->status == YIVACY_SNAPSHOT_STATUS_IDLE || !view->preedit ||
-        view->preedit[0] == '\0') {
+    if (view->status == YIVACY_SNAPSHOT_STATUS_IDLE) {
         clearUi();
-        if (addon_ && !predictionContext.empty()) {
+        if (!predictionContext.empty()) {
             addon_->requestPredictions(ic_, std::move(predictionContext));
         }
-        return true;
+        return;
     }
-    candidatesCurrent_ = view->candidates_current;
+    generation_ = view->generation;
     panel.setAuxUp(fcitx::Text());
-    preedit_ = view->preedit;
 
     // Core may commit clientPreedit before deactivate() on focus-out.
     // Explicit commits use the engine snapshot, never the display text.
@@ -560,7 +482,7 @@ bool YivacyState::renderSnapshot(SnapshotPtr snapshot) {
         panel.setPreedit(preedit);
     }
 
-    if (!candidatesCurrent_ || view->candidate_count == 0) {
+    if (view->candidate_count == 0) {
         panel.setCandidateList(nullptr);
     } else if (view->candidates_changed) {
         auto list = makeCandidateList();
@@ -577,7 +499,6 @@ bool YivacyState::renderSnapshot(SnapshotPtr snapshot) {
 
     ic_->updatePreedit();
     ic_->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
-    return true;
 }
 
 YivacyAddon::YivacyAddon(fcitx::Instance *instance)
@@ -588,7 +509,7 @@ YivacyAddon::YivacyAddon(fcitx::Instance *instance)
     fcitx::readAsIni(config_, "conf/yivacy.conf");
 
     worker_ = std::make_unique<CandidateWorker>(
-        [this](QueryTicket ticket, uint32_t statusCode, QueryResultPtr result) {
+        [this](QueryTicket ticket, uint32_t statusCode, ffi::Result result) {
             onWorkerResult(ticket, statusCode, std::move(result));
         });
 
@@ -631,15 +552,12 @@ YivacyAddon::~YivacyAddon() {
     learningStore_.reset();
 }
 
-void YivacyAddon::destroyAllSessions(bool cancelQueries) {
+void YivacyAddon::destroyAllSessions() {
     if (!instance_) {
         return;
     }
-    instance_->inputContextManager().foreach([this, cancelQueries](fcitx::InputContext *ic) {
+    instance_->inputContextManager().foreach([this](fcitx::InputContext *ic) {
         if (auto *state = ic->propertyFor(&factory_)) {
-            if (cancelQueries && state->session()) {
-                yivacy_session_cancel_query(state->session());
-            }
             const bool hadUi = state->isComposing() || state->hasPredictions();
             state->destroySession();
             if (hadUi) {
@@ -660,7 +578,7 @@ void YivacyAddon::openEngineFromConfig(EngineConfigSnapshot snapshot) {
 #else
     const bool replaceUserDb = false;
 #endif
-    destroyAllSessions(replaceUserDb);
+    destroyAllSessions();
     if (replaceUserDb && worker_) {
         // An in-flight query retains an engine (and its learning store) until
         // yivacy_query_run returns. No main-thread result delivery is needed.
@@ -1034,31 +952,28 @@ void YivacyAddon::reset(const fcitx::InputMethodEntry & /*entry*/,
     }
 }
 
-void YivacyAddon::scheduleCandidateQuery(YivacyState *state) {
-    if (!worker_) {
+void YivacyAddon::applyUpdate(YivacyState *state, ffi::Update update) {
+    if (update.status != YIVACY_OK) {
+        FCITX_WARN() << "yivacy update failed: " << formatFfiError(update.status);
         return;
     }
-    YivacyCandidateQuery *rawQuery = nullptr;
-    const uint32_t rc = yivacy_session_prepare_query(state->session(), &rawQuery);
-    if (rc != YIVACY_OK || !rawQuery) {
-        return;
+    // A cursor-only update can keep the previous query and its ticket alive.
+    if (update.query) {
+        worker_->submit({state->issueTicket(), std::move(update.query)});
     }
-
-    worker_->submit({state->issueTicket(), QueryPtr(rawQuery)});
+    state->renderSnapshot(std::move(update.snapshot));
 }
 
 void YivacyAddon::onWorkerResult(QueryTicket ticket,
                                  uint32_t statusCode,
-                                 QueryResultPtr result) {
+                                 ffi::Result result) {
     if (!instance_ || statusCode != YIVACY_OK || !result) {
         return;
     }
 
-    // Wrap QueryResultPtr in shared_ptr so the std::function task is copyable,
-    // releasing ownership on the main event thread directly into apply_query.
-    auto holder = std::make_shared<QueryResultPtr>(std::move(result));
-    auto alive = alive_;
-    instance_->eventDispatcher().schedule([this, alive, ticket, holder]() {
+    // The dispatcher copies the callback. Only the main thread consumes the result.
+    auto holder = std::make_shared<ffi::Result>(std::move(result));
+    instance_->eventDispatcher().schedule([this, alive = alive_, ticket, holder]() {
         if (!alive->load(std::memory_order_acquire) || ticket.engine_generation != engineGeneration_) {
             return;
         }
@@ -1077,12 +992,9 @@ void YivacyAddon::onWorkerResult(QueryTicket ticket,
             return;
         }
 
-        YivacySnapshot *raw = nullptr;
-        // Stale and cancelled results return OK without a snapshot.
-        const auto rc = yivacy_session_apply_query(targetState->session(), holder->release(),
-                                                    nullptr, &raw);
+        auto [rc, snapshot] = ffi::publish(targetState->session(), std::move(*holder));
         if (rc == YIVACY_OK) {
-            targetState->renderSnapshot(SnapshotPtr(raw));
+            targetState->renderSnapshot(std::move(snapshot));
         }
     });
 }
@@ -1147,13 +1059,7 @@ void YivacyAddon::applyCandidateAction(fcitx::InputContext *ic,
     if (!session) {
         return;
     }
-    const uint32_t rc = yivacy_session_candidate_action(session, candidateId, action, delta, nullptr);
-    if (rc != YIVACY_OK) {
-        FCITX_WARN() << "yivacy_session_candidate_action failed: action=" << action
-                     << " delta=" << delta << " " << formatFfiError(rc);
-        return;
-    }
-    scheduleCandidateQuery(state);
+    applyUpdate(state, ffi::candidate_action(session, candidateId, action, delta));
 }
 
 void YivacyAddon::requestPredictions(fcitx::InputContext *ic, std::string context) {
@@ -1195,11 +1101,8 @@ bool YivacyAddon::predictForContext(fcitx::InputContext *ic, std::string context
     if (!canPredict() || context.empty()) {
         return false;
     }
-    YivacyPrediction *raw = nullptr;
-    const uint32_t rc =
-        yivacy_engine_predict_next(engine_.get(), context.c_str(), 5, &raw);
-    PredictionPtr prediction(raw);
-    if (rc != YIVACY_OK || !prediction) {
+    auto [rc, prediction] = ffi::predict(engine_.get(), context.c_str(), 5);
+    if (rc != YIVACY_OK) {
         return false;
     }
 
@@ -1232,91 +1135,9 @@ void YivacyAddon::clearPredictionUi(fcitx::InputContext *ic) {
 void YivacyAddon::selectCandidateById(fcitx::InputContext *ic, uint32_t candidateId) {
     auto *state = ic->propertyFor(&factory_);
     if (state && state->isComposing()) {
-        applyEdit(state, YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED, candidateId);
+        applyUpdate(state, ffi::apply(state->session(),
+                                      {YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED, 0, candidateId, nullptr}));
     }
-}
-
-bool YivacyAddon::applyEdit(YivacyState *state, uint32_t kind, int64_t arg) {
-    if (!state->renderSnapshot(applySnap(state->session(), kind, arg))) {
-        return false;
-    }
-    if (state->needsCandidates()) {
-        scheduleCandidateQuery(state);
-    }
-    return true;
-}
-
-bool YivacyAddon::handleComposingKey(fcitx::InputContext *ic,
-                                     YivacyState *state,
-                                     const fcitx::Key &key,
-                                     bool inExtensionMode) {
-    if (key.check(FcitxKey_Escape)) {
-        state->cancelComposition();
-        return true;
-    }
-    if (key.check(FcitxKey_BackSpace)) {
-        applyEdit(state, YIVACY_SESSION_OP_EDIT_BACKSPACE);
-        return true;
-    }
-    if (key.check(FcitxKey_Delete)) {
-        applyEdit(state, YIVACY_SESSION_OP_EDIT_DELETE);
-        return true;
-    }
-    if (key.check(FcitxKey_Home) || key.check(FcitxKey_End)) {
-        const auto offset = key.check(FcitxKey_Home) ? 0 : state->preedit().size();
-        applyEdit(state, YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO, static_cast<int64_t>(offset));
-        return true;
-    }
-    if (key.check(FcitxKey_Left) || key.check(FcitxKey_Right)) {
-        const int delta = key.check(FcitxKey_Left) ? -1 : 1;
-        applyEdit(state, YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, delta);
-        return true;
-    }
-    if (key.check(FcitxKey_Return) || key.check(FcitxKey_KP_Enter)) {
-        state->commitExternal(std::string(state->preedit()));
-        state->cancelComposition();
-        return true;
-    }
-    const bool selecting = key.check(FcitxKey_space) || (!inExtensionMode && key.isDigit());
-    if (selecting && !state->ensureCurrentCandidates()) {
-        return true;
-    }
-    const auto list = ic->inputPanel().candidateList();
-    return handleCandidateListKey(ic, key, list.get(), inExtensionMode, state);
-}
-
-bool YivacyAddon::handleChinesePunctuationKey(YivacyState *state,
-                                              const fcitx::Key &key,
-                                              uint32_t cp,
-                                              bool composing,
-                                              fcitx::KeyEvent &keyEvent) {
-    const QuoteKind quote = quoteKind(key.sym());
-    // While composing, the apostrophe stays the pinyin syllable separator.
-    if (quote == QuoteKind::Double || (quote == QuoteKind::Single && !composing)) {
-        if (composing) {
-            state->commitComposition();
-        }
-        state->commitExternal(
-            quotePunctuation(quote, state->takeQuoteClosing(quote == QuoteKind::Single)));
-        keyEvent.filterAndAccept();
-        return true;
-    }
-    if (const char *punct =
-            chinesePunctuation(key.sym(), key.states().test(fcitx::KeyState::Shift))) {
-        if (composing) {
-            state->commitComposition();
-        }
-        state->commitExternal(punct);
-        keyEvent.filterAndAccept();
-        return true;
-    }
-    if (composing && cp >= 0x20 && cp != 0x7F && !isComposingInputChar(cp)) {
-        // Not part of the Chinese punctuation set: keep the character as the
-        // client sends it, but end the composition so no preedit is left.
-        state->commitComposition();
-        return true;
-    }
-    return false;
 }
 
 void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
@@ -1340,7 +1161,6 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
 
     const bool composing = state->isComposing();
     const auto candidateList = ic->inputPanel().candidateList();
-    const bool inExtensionMode = composing && startsWithExtensionPrefix(state->preedit());
 
     if (!composing && dynamic_cast<YivacyPredictionList *>(candidateList.get())) {
         if (key.sym() >= FcitxKey_1 && key.sym() <= FcitxKey_9) {
@@ -1358,28 +1178,44 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
         }
     }
 
-    if (composing && handleComposingKey(ic, state, key, inExtensionMode)) {
+    auto *list = composing ? dynamic_cast<fcitx::CommonCandidateList *>(candidateList.get()) : nullptr;
+    if (composing && navigateCandidates(key, list)) {
+        ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
         keyEvent.filterAndAccept();
         return;
     }
 
-    const uint32_t cp = fcitx::Key::keySymToUnicode(key.sym());
-
-    // Outside uu extension modes no symbol enters the input code: the composition
-    // is committed first, then the symbol goes straight to the client.
-    if (!inExtensionMode && *config_.chinesePunctuation &&
-        handleChinesePunctuationKey(state, key, cp, composing, keyEvent)) {
+    YivacyKeyEvent event{};
+    event.key = logicalKey(key);
+    if (!event.key) {
+        return;
+    }
+    event.page_len = kPageSize;
+    if (list) {
+        event.generation = state->generation();
+        event.page_start = list->currentPage() * kPageSize;
+        event.selected_index = std::max(0, list->cursorIndex());
+    }
+    auto update = ffi::route(state->session(), event);
+    const bool punctuation = update.allow_punctuation && *config_.chinesePunctuation;
+    if (update.consumed) {
+        keyEvent.filterAndAccept();
+    }
+    applyUpdate(state, std::move(update));
+    if (!punctuation) {
         return;
     }
 
-    const bool acceptChar =
-        composing ? isComposingInputChar(cp, inExtensionMode) : (cp >= 'a' && cp <= 'z');
-    if (!acceptChar) {
-        return;
+    if (state->isComposing()) {
+        applyUpdate(state, ffi::apply(state->session(),
+                                      {YIVACY_SESSION_OP_COMMIT_CURRENT, 0, 0, nullptr}));
     }
-
-    const uint32_t normalized = (cp >= 'A' && cp <= 'Z') ? (cp - 'A' + 'a') : cp;
-    if (applyEdit(state, YIVACY_SESSION_OP_EDIT_CHAR, normalized)) {
+    const auto quote = quoteKind(key.sym());
+    const char *text = quote == QuoteKind::None
+        ? chinesePunctuation(key.sym(), key.states().test(fcitx::KeyState::Shift))
+        : quotePunctuation(quote, state->takeQuoteClosing(quote == QuoteKind::Single));
+    if (text) {
+        state->commitExternal(text);
         keyEvent.filterAndAccept();
     }
 }
@@ -1415,8 +1251,8 @@ void YivacyAddon::invokeActionImpl(const fcitx::InputMethodEntry &entry,
         return;
     }
 
-    const auto offset = preeditByteOffset(state->preedit(), cursor);
-    applyEdit(state, YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO, static_cast<int64_t>(offset));
+    applyUpdate(state, ffi::apply(state->session(),
+                                  {YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO_CHAR, 0, cursor, nullptr}));
     event.filter();
 }
 

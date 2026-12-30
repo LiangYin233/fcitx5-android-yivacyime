@@ -12,20 +12,20 @@
 #include <system_error>
 #include <thread>
 
-#include "yivacy_ffi.h"
+#include "yivacy_ffi.hpp"
 
 namespace yivacy {
 
 enum class InterruptCommitOption {
     None = 0,
-    Pinyin = 1,
-    FirstCandidate = 2,
+    Pinyin = YIVACY_INTERRUPT_RAW,
+    FirstCandidate = YIVACY_INTERRUPT_FIRST,
 };
 
 std::string candidateTokenPath(YivacySession *session, uint32_t candidateId);
 void breakContext(YivacySession *session);
 
-std::string interruptText(InterruptCommitOption mode, const YivacySnapshotView &view);
+std::string interruptText(InterruptCommitOption mode, YivacySession *session);
 
 inline constexpr const char *kRerankerOnnxFile = "yivacyime_lm_v6.int8.onnx";
 
@@ -40,41 +40,12 @@ private:
     std::deque<std::string> pending_;
 };
 
-template <auto Destroy>
-struct FfiDeleter {
-    void operator()(auto *ptr) const noexcept { Destroy(ptr); }
-};
-
-template <typename T, auto Destroy>
-using FfiPtr = std::unique_ptr<T, FfiDeleter<Destroy>>;
-
 inline void closeLearningStore(YivacyLearningStore *store) {
     yivacy_learning_store_flush(store);
     yivacy_learning_store_destroy(store);
 }
 
-using SnapshotPtr = FfiPtr<YivacySnapshot, yivacy_snapshot_destroy>;
-using EnginePtr = FfiPtr<YivacyEngine, yivacy_engine_destroy>;
-using SessionPtr = FfiPtr<YivacySession, yivacy_session_destroy>;
-using LearningStorePtr = FfiPtr<YivacyLearningStore, closeLearningStore>;
-using QueryPtr = FfiPtr<YivacyCandidateQuery, yivacy_query_destroy>;
-using QueryResultPtr = FfiPtr<YivacyCandidateQueryResult, yivacy_query_result_destroy>;
-using BufferPtr = FfiPtr<YivacyBuffer, yivacy_buffer_destroy>;
-using PredictionPtr = FfiPtr<YivacyPrediction, yivacy_prediction_destroy>;
-
-inline uint32_t applyOp(YivacySession *session,
-                        uint32_t kind,
-                        int64_t arg = 0,
-                        const char *text = nullptr,
-                        YivacySnapshot **out = nullptr) {
-    const YivacySessionOp op{kind, 0, arg, text};
-    return yivacy_session_apply(session, &op, out);
-}
-
-inline SnapshotPtr applySnap(YivacySession *session, uint32_t kind, int64_t arg = 0) {
-    YivacySnapshot *raw = nullptr;
-    return applyOp(session, kind, arg, nullptr, &raw) == YIVACY_OK ? SnapshotPtr(raw) : nullptr;
-}
+using LearningStorePtr = ffi::Owner<YivacyLearningStore, closeLearningStore>;
 
 /// Returns the privacy-safe error message from the most recent FFI call on this thread.
 inline std::string_view lastFfiError() noexcept {
@@ -132,7 +103,7 @@ struct EngineOpenSpec {
 };
 
 struct EngineOpenResult {
-    EnginePtr engine;
+    ffi::Engine engine;
     uint32_t error_code = YIVACY_OK;
     uint32_t open_stage = YIVACY_OPEN_STAGE_NONE;
     bool reranker_active = false;
@@ -141,9 +112,6 @@ struct EngineOpenResult {
 
 /// Returns the version string reported by the linked yivacy-ffi static library.
 std::string engineVersion();
-
-/// Convert a Fcitx character position to an engine UTF-8 byte offset.
-size_t preeditByteOffset(std::string_view preedit, size_t charIndex) noexcept;
 
 /// Opens a learning store at dbPath (creating parent directories if needed).
 LearningStorePtr openLearningStore(const std::string &dbPath, uint32_t *errorCodeOut = nullptr);
@@ -175,11 +143,11 @@ class CandidateWorker {
 public:
     struct Job {
         QueryTicket ticket;
-        QueryPtr query;
+        ffi::Query query;
     };
 
     using CompletionCallback =
-        std::function<void(QueryTicket ticket, uint32_t status_code, QueryResultPtr result)>;
+        std::function<void(QueryTicket ticket, uint32_t status_code, ffi::Result result)>;
 
     explicit CandidateWorker(CompletionCallback onComplete);
     ~CandidateWorker();
