@@ -6,8 +6,9 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iterator>
-#include <limits>
+#include <locale>
 #include <sstream>
 #include <string_view>
 #include <utility>
@@ -26,6 +27,68 @@
 #endif
 
 namespace yivacy {
+
+void breakContext(YivacySession *session) {
+    const YivacySessionOp op{YIVACY_SESSION_OP_BREAK_CONTEXT, 0, 0, nullptr};
+    yivacy_session_apply(session, &op, nullptr);
+}
+
+std::string candidateTokenPath(YivacySession *session, uint32_t candidateId) {
+    YivacyBuffer *raw = nullptr;
+    if (yivacy_session_candidate_token_path_json(session, candidateId, &raw) != YIVACY_OK || !raw) {
+        return {};
+    }
+    BufferPtr buffer(raw);
+    const auto *view = yivacy_buffer_view(buffer.get());
+    std::istringstream input(std::string(reinterpret_cast<const char *>(view->data), view->len));
+    std::string path;
+    // The pinned FFI serializes LearningToken as {code, text, reading: [syllables]}.
+    auto take = [&](char expected) {
+        input >> std::ws;
+        return input.peek() == expected && input.get() == expected;
+    };
+    auto field = [&](const char *name) {
+        std::string key;
+        return input >> std::quoted(key) && key == name && take(':');
+    };
+    if (!take('[')) {
+        return {};
+    }
+    while (take('{')) {
+        std::string code, text, reading;
+        if (!field("code") || !(input >> std::quoted(code)) || !take(',') ||
+            !field("text") || !(input >> std::quoted(text)) || !take(',') ||
+            !field("reading") || !take('[')) {
+            return {};
+        }
+        if (!take(']')) {
+            do {
+                std::string syllable;
+                if (!(input >> std::quoted(syllable))) {
+                    return {};
+                }
+                if (!reading.empty()) {
+                    reading += ' ';
+                }
+                reading += syllable;
+            } while (take(','));
+            if (!take(']')) {
+                return {};
+            }
+        }
+        if (!take('}')) {
+            return {};
+        }
+        if (!path.empty()) {
+            path += " / ";
+        }
+        path += text + "（" + (reading.empty() ? code : reading) + "）";
+        if (!take(',')) {
+            break;
+        }
+    }
+    return take(']') ? path : std::string{};
+}
 
 std::string interruptText(InterruptCommitOption mode, const YivacySnapshotView &view) {
     if (mode == InterruptCommitOption::None ||
@@ -91,9 +154,7 @@ public:
     }
 
     YivacyBytesView transfer() noexcept {
-        YivacyBytesView out = view_;
-        view_ = {};
-        return out;
+        return std::exchange(view_, {});
     }
 
 private:
@@ -150,7 +211,7 @@ std::error_code syncPath(const std::filesystem::path &path, int extraFlags = 0) 
 
 bool isReadableRegularFile(const std::filesystem::path &path) {
     std::error_code ec;
-    if (!std::filesystem::exists(path, ec) || !std::filesystem::is_regular_file(path, ec)) {
+    if (!std::filesystem::is_regular_file(path, ec)) {
         return false;
     }
     std::ifstream ifs(path, std::ios::binary);
@@ -159,9 +220,8 @@ bool isReadableRegularFile(const std::filesystem::path &path) {
 
 bool loadResourceView(const std::string &pathStr,
                       bool allowMissing,
-                      OwnedBytesView *out,
-                      std::string *errorOut) {
-    out->reset();
+                      OwnedBytesView &out,
+                      std::string &error) {
     if (pathStr.empty()) {
         return true;
     }
@@ -172,52 +232,36 @@ bool loadResourceView(const std::string &pathStr,
         if (allowMissing && err == ENOENT) {
             return true;
         }
-        if (errorOut) {
-            *errorOut = "failed to open " + pathStr + ": " + std::strerror(err);
-        }
+        error = "failed to open " + pathStr + ": " + std::strerror(err);
         return false;
     }
     struct stat st{};
     if (::fstat(fd, &st) != 0) {
         const int err = errno;
         ::close(fd);
-        if (errorOut) {
-            *errorOut = "failed to stat " + pathStr + ": " + std::strerror(err);
-        }
+        error = "failed to stat " + pathStr + ": " + std::strerror(err);
         return false;
     }
     if (!S_ISREG(st.st_mode) || st.st_size < 0) {
         ::close(fd);
-        if (errorOut) {
-            *errorOut = "not a regular file: " + pathStr;
-        }
+        error = "not a regular file: " + pathStr;
         return false;
     }
     const size_t len = static_cast<size_t>(st.st_size);
     if (len == 0) {
         ::close(fd);
-        YivacyBytesView view{};
-        view.data = &kEmptyBufferSentinel;
-        view.len = 0;
-        out->set(view);
+        out.set({&kEmptyBufferSentinel, 0, nullptr, nullptr});
         return true;
     }
     void *mapped = ::mmap(nullptr, len, PROT_READ, MAP_PRIVATE, fd, 0);
     const int mapErr = errno;
     ::close(fd);
     if (mapped == MAP_FAILED) {
-        if (errorOut) {
-            *errorOut = "mmap failed for " + pathStr + ": " + std::strerror(mapErr);
-        }
+        error = "mmap failed for " + pathStr + ": " + std::strerror(mapErr);
         return false;
     }
-    auto *region = new MappedRegion{mapped, len};
-    YivacyBytesView view{};
-    view.data = static_cast<const uint8_t *>(mapped);
-    view.len = len;
-    view.release = &releaseMappedRegion;
-    view.user_data = region;
-    out->set(view);
+    out.set({static_cast<const uint8_t *>(mapped), len, releaseMappedRegion,
+             new MappedRegion{mapped, len}});
     return true;
 #else
     const std::filesystem::path fsPath = pathFromUtf8(pathStr);
@@ -227,90 +271,61 @@ bool loadResourceView(const std::string &pathStr,
         if (allowMissing) {
             return true;
         }
-        if (errorOut) {
-            *errorOut = "resource file not found: " + pathStr;
-        }
+        error = "resource file not found: " + pathStr;
         return false;
     }
     if (ec || !std::filesystem::is_regular_file(status)) {
-        if (errorOut) {
-            *errorOut = "not a regular file: " + pathStr;
-        }
+        error = "not a regular file: " + pathStr;
         return false;
     }
     std::ifstream ifs(fsPath, std::ios::binary | std::ios::ate);
     if (!ifs.is_open()) {
-        if (errorOut) {
-            *errorOut = "failed to open " + pathStr;
-        }
+        error = "failed to open " + pathStr;
         return false;
     }
     const std::streamsize size = ifs.tellg();
     if (size < 0) {
-        if (errorOut) {
-            *errorOut = "failed to query size of " + pathStr;
-        }
+        error = "failed to query size of " + pathStr;
         return false;
     }
     if (size == 0) {
-        YivacyBytesView view{};
-        view.data = &kEmptyBufferSentinel;
-        view.len = 0;
-        out->set(view);
+        out.set({&kEmptyBufferSentinel, 0, nullptr, nullptr});
         return true;
     }
     auto buffer = std::make_unique<std::vector<uint8_t>>(static_cast<size_t>(size));
     ifs.seekg(0, std::ios::beg);
     if (!ifs.read(reinterpret_cast<char *>(buffer->data()), size)) {
-        if (errorOut) {
-            *errorOut = "failed to read " + pathStr;
-        }
+        error = "failed to read " + pathStr;
         return false;
     }
-    auto *rawVec = buffer.release();
-    YivacyBytesView view{};
-    view.data = rawVec->data();
-    view.len = rawVec->size();
-    view.release = &releaseVectorBuffer;
-    view.user_data = rawVec;
-    out->set(view);
+    out.set({buffer->data(), buffer->size(), releaseVectorBuffer, buffer.release()});
     return true;
 #endif
 }
 
-bool loadStageResource(const std::string &pathStr,
-                       bool allowMissing,
-                       uint32_t stage,
-                       OwnedBytesView *out,
-                       EngineOpenResult *res) {
-    std::string ioError;
-    if (loadResourceView(pathStr, allowMissing, out, &ioError)) {
-        return true;
-    }
-    res->error_code = YIVACY_ERR_IO;
-    res->open_stage = stage;
-    res->diagnostic = std::move(ioError);
-    return false;
-}
-
 bool loadRerankerResources(const EngineOpenSpec &spec,
-                           OwnedBytesView *onnxView,
-                           OwnedBytesView *tokenizerView,
-                           OwnedBytesView *weightsView,
-                           std::string *reasonOut) {
-    if (!validateRerankerAssets(spec.reranker_dir, spec.ort_dylib_path, reasonOut)) {
+                           OwnedBytesView &onnxView,
+                           OwnedBytesView &tokenizerView,
+                           OwnedBytesView &weightsView,
+                           std::string &reason) {
+    if (spec.reranker_dir.empty() || spec.ort_dylib_path.empty()) {
+        reason = spec.reranker_dir.empty() ? "reranker directory is empty"
+                                              : "onnxruntime library path is empty";
         return false;
     }
-    const std::filesystem::path dir = pathFromUtf8(spec.reranker_dir);
-    if (loadResourceView(pathToUtf8(dir / kRerankerOnnxFile), false, onnxView, reasonOut) &&
-        loadResourceView(pathToUtf8(dir / "tokenizer.json"), false, tokenizerView, reasonOut) &&
-        loadResourceView(pathToUtf8(dir / "reranker.json"), false, weightsView, reasonOut)) {
-        return true;
+    const auto dir = pathFromUtf8(spec.reranker_dir);
+    const auto onnx = dir / kRerankerOnnxFile;
+    const auto tokenizer = dir / "tokenizer.json";
+    const auto weights = dir / "reranker.json";
+    for (const auto &path : {onnx, tokenizer, weights, pathFromUtf8(spec.ort_dylib_path)}) {
+        if (!isReadableRegularFile(path)) {
+            reason = "missing or unreadable reranker asset: " + pathToUtf8(path);
+            return false;
+        }
     }
-    onnxView->reset();
-    tokenizerView->reset();
-    weightsView->reset();
-    return false;
+    return loadResourceView(pathToUtf8(onnx), false, onnxView, reason) &&
+           loadResourceView(pathToUtf8(tokenizer), false, tokenizerView, reason) &&
+           loadResourceView(pathToUtf8(weights), false, weightsView, reason);
 }
 
 int computeUtcOffsetMinutes(const std::tm &localTm, std::time_t now) {
@@ -444,31 +459,16 @@ std::string engineVersion() {
     return ver ? ver : "";
 }
 
-int32_t computePreeditCursorDelta(std::string_view preedit,
-                                  size_t cursorUtf8Bytes,
-                                  int targetCharIndex) noexcept {
-    if (preedit.empty()) {
-        return 0;
-    }
-    const size_t clampedBytes = std::min(cursorUtf8Bytes, preedit.size());
-    size_t totalChars = 0;
-    size_t currentChars = 0;
+size_t preeditByteOffset(std::string_view preedit, size_t charIndex) noexcept {
     for (size_t i = 0; i < preedit.size(); ++i) {
-        if ((static_cast<unsigned char>(preedit[i]) & 0xC0u) != 0x80u) {
-            if (i < clampedBytes) {
-                ++currentChars;
+        if ((static_cast<unsigned char>(preedit[i]) & 0xc0) != 0x80) {
+            if (charIndex == 0) {
+                return i;
             }
-            ++totalChars;
+            --charIndex;
         }
     }
-    const size_t clampedTarget =
-        targetCharIndex <= 0
-            ? 0
-            : std::min(static_cast<size_t>(targetCharIndex), totalChars);
-    const int64_t delta =
-        static_cast<int64_t>(clampedTarget) - static_cast<int64_t>(currentChars);
-    return static_cast<int32_t>(std::clamp<int64_t>(
-        delta, std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max()));
+    return preedit.size();
 }
 
 extern "C" bool yivacySystemClock(void * /*user_data*/, YivacyLocalDateTime *out_time) {
@@ -502,52 +502,52 @@ extern "C" bool yivacySystemClock(void * /*user_data*/, YivacyLocalDateTime *out
     return true;
 }
 
-std::string serializeConfigJson(const RuntimeParameters &params) {
+static std::string serializeConfigJson(const RuntimeParameters &params) {
     const uint8_t maxEdits = std::min<uint8_t>(params.max_correction_edits, 2);
     const uint8_t minChars = std::clamp<uint8_t>(params.reranker_min_chars, 2, 32);
     const uint8_t minCodeLen = std::min<uint8_t>(params.reranker_min_code_len, 64);
     const uint8_t maxCandidates = std::clamp<uint8_t>(params.reranker_max_candidates, 2, 50);
 
     std::ostringstream oss;
+    oss.imbue(std::locale::classic());
+    oss << std::boolalpha;
     static constexpr const char *profiles[] = {"unchanged", "s2t", "s2tw", "s2twp", "s2hk"};
     oss << "{";
     oss << "\"extensions\":{";
-    oss << "\"emoji_enabled\":" << (params.emoji_enabled ? "true" : "false") << ",";
-    oss << "\"symbol_enabled\":" << (params.symbol_enabled ? "true" : "false") << ",";
+    oss << "\"emoji_enabled\":" << params.emoji_enabled << ",";
+    oss << "\"symbol_enabled\":" << params.symbol_enabled << ",";
     oss << "\"opencc_profile\":\"" << profiles[params.opencc_profile] << "\"},";
     oss << "\"pinyin\":{";
     oss << "\"max_correction_edits\":" << static_cast<unsigned>(maxEdits) << ",";
     oss << "\"abbreviations\":[";
-    bool firstAbbrev = true;
     if (params.abbrev_first_letter) {
         oss << "{\"kind\":\"first_letter\"}";
-        firstAbbrev = false;
     }
     if (params.abbrev_zh_ch_sh) {
-        if (!firstAbbrev) {
+        if (params.abbrev_first_letter) {
             oss << ",";
         }
         oss << "{\"kind\":\"initial_prefixes\",\"prefixes\":[\"zh\",\"ch\",\"sh\"]}";
     }
     oss << "],";
     oss << "\"fuzzy\":{";
-    oss << "\"zh_z\":" << (params.fuzzy.zh_z ? "true" : "false") << ",";
-    oss << "\"ch_c\":" << (params.fuzzy.ch_c ? "true" : "false") << ",";
-    oss << "\"sh_s\":" << (params.fuzzy.sh_s ? "true" : "false") << ",";
-    oss << "\"an_ang\":" << (params.fuzzy.an_ang ? "true" : "false") << ",";
-    oss << "\"en_eng\":" << (params.fuzzy.en_eng ? "true" : "false") << ",";
-    oss << "\"in_ing\":" << (params.fuzzy.in_ing ? "true" : "false") << ",";
-    oss << "\"n_l\":" << (params.fuzzy.n_l ? "true" : "false") << ",";
-    oss << "\"f_h\":" << (params.fuzzy.f_h ? "true" : "false");
+    oss << "\"zh_z\":" << params.fuzzy.zh_z << ",";
+    oss << "\"ch_c\":" << params.fuzzy.ch_c << ",";
+    oss << "\"sh_s\":" << params.fuzzy.sh_s << ",";
+    oss << "\"an_ang\":" << params.fuzzy.an_ang << ",";
+    oss << "\"en_eng\":" << params.fuzzy.en_eng << ",";
+    oss << "\"in_ing\":" << params.fuzzy.in_ing << ",";
+    oss << "\"n_l\":" << params.fuzzy.n_l << ",";
+    oss << "\"f_h\":" << params.fuzzy.f_h;
     oss << "}";
     oss << "},";
 
     oss << "\"octagram\":{\"context_enabled\":"
-        << (params.octagram_context_enabled ? "true" : "false") << "},";
+        << params.octagram_context_enabled << "},";
 
     oss << "\"reranker\":{";
-    oss << "\"enabled\":" << (params.reranker_enabled ? "true" : "false") << ",";
-    oss << "\"context_enabled\":" << (params.reranker_context_enabled ? "true" : "false") << ",";
+    oss << "\"enabled\":" << params.reranker_enabled << ",";
+    oss << "\"context_enabled\":" << params.reranker_context_enabled << ",";
     oss << "\"min_chars\":" << static_cast<unsigned>(minChars) << ",";
     oss << "\"min_code_len\":" << static_cast<unsigned>(minCodeLen) << ",";
     oss << "\"max_candidates\":" << static_cast<unsigned>(maxCandidates);
@@ -555,43 +555,10 @@ std::string serializeConfigJson(const RuntimeParameters &params) {
 
     const uint8_t maxAutoLearnChars = std::min<uint8_t>(params.learning_max_auto_learn_chars, 32);
 
-    oss << "\"learning\":{\"enabled\":" << (params.learning_enabled ? "true" : "false")
+    oss << "\"learning\":{\"enabled\":" << params.learning_enabled
         << ",\"max_auto_learn_chars\":" << static_cast<unsigned>(maxAutoLearnChars) << "}";
     oss << "}";
     return oss.str();
-}
-
-bool validateRerankerAssets(const std::string &rerankerDir,
-                            const std::string &ortDylibPath,
-                            std::string *reasonOut) {
-    if (rerankerDir.empty()) {
-        if (reasonOut) {
-            *reasonOut = "reranker directory is empty";
-        }
-        return false;
-    }
-    if (ortDylibPath.empty()) {
-        if (reasonOut) {
-            *reasonOut = "onnxruntime library path is empty";
-        }
-        return false;
-    }
-    const std::filesystem::path dir = pathFromUtf8(rerankerDir);
-    const std::filesystem::path required[] = {
-        dir / kRerankerOnnxFile,
-        dir / "tokenizer.json",
-        dir / "reranker.json",
-        pathFromUtf8(ortDylibPath),
-    };
-    for (const auto &p : required) {
-        if (!isReadableRegularFile(p)) {
-            if (reasonOut) {
-                *reasonOut = "missing or unreadable reranker asset: " + pathToUtf8(p);
-            }
-            return false;
-        }
-    }
-    return true;
 }
 
 LearningStorePtr openLearningStore(const std::string &dbPath, uint32_t *errorCodeOut) {
@@ -620,34 +587,30 @@ LearningStorePtr openLearningStore(const std::string &dbPath, uint32_t *errorCod
 EngineOpenResult openYivacyEngine(const EngineOpenSpec &spec) {
     EngineOpenResult res;
 
-    OwnedBytesView dictView;
-    OwnedBytesView octagramView;
-    OwnedBytesView emojiOverridesView;
-    OwnedBytesView symbolOverridesView;
-    if (!loadStageResource(spec.dictionary_path, spec.allow_missing_dictionary,
-                           YIVACY_OPEN_STAGE_DICTIONARY, &dictView, &res) ||
-        !loadStageResource(spec.octagram_path, false, YIVACY_OPEN_STAGE_OCTAGRAM, &octagramView,
-                           &res) ||
-        !loadStageResource(spec.emoji_overrides_path, false, YIVACY_OPEN_STAGE_NONE,
-                           &emojiOverridesView, &res) ||
-        !loadStageResource(spec.symbol_overrides_path, false, YIVACY_OPEN_STAGE_NONE,
-                           &symbolOverridesView, &res)) {
+    auto load = [&](const std::string &path, OwnedBytesView &view, uint32_t stage,
+                    bool allowMissing = false) {
+        if (loadResourceView(path, allowMissing, view, res.diagnostic)) {
+            return true;
+        }
+        res.error_code = YIVACY_ERR_IO;
+        res.open_stage = stage;
+        return false;
+    };
+    OwnedBytesView dictView, octagramView, emojiOverridesView, symbolOverridesView;
+    if (!load(spec.dictionary_path, dictView, YIVACY_OPEN_STAGE_DICTIONARY,
+              spec.allow_missing_dictionary) ||
+        !load(spec.octagram_path, octagramView, YIVACY_OPEN_STAGE_OCTAGRAM) ||
+        !load(spec.emoji_overrides_path, emojiOverridesView, YIVACY_OPEN_STAGE_NONE) ||
+        !load(spec.symbol_overrides_path, symbolOverridesView, YIVACY_OPEN_STAGE_NONE)) {
         return res;
     }
 
     RuntimeParameters effectiveParams = spec.params;
-    OwnedBytesView rerankerOnnxView;
-    OwnedBytesView rerankerTokenizerView;
-    OwnedBytesView rerankerWeightsView;
-    bool useReranker = false;
+    OwnedBytesView rerankerOnnxView, rerankerTokenizerView, rerankerWeightsView;
     if (effectiveParams.reranker_enabled) {
-        std::string rerankerReason;
-        useReranker = loadRerankerResources(spec, &rerankerOnnxView, &rerankerTokenizerView,
-                                            &rerankerWeightsView, &rerankerReason);
-        if (!useReranker) {
-            effectiveParams.reranker_enabled = false;
-            res.diagnostic = std::move(rerankerReason);
-        }
+        effectiveParams.reranker_enabled =
+            loadRerankerResources(spec, rerankerOnnxView, rerankerTokenizerView,
+                                  rerankerWeightsView, res.diagnostic);
     }
 
     const std::string configJson = serializeConfigJson(effectiveParams);
@@ -656,19 +619,16 @@ EngineOpenResult openYivacyEngine(const EngineOpenSpec &spec) {
     yivacy_engine_open_options_init(&opts);
     opts.dictionary = dictView.transfer();
     opts.octagram = octagramView.transfer();
-    if (useReranker) {
+    if (effectiveParams.reranker_enabled) {
         opts.reranker_onnx = rerankerOnnxView.transfer();
         opts.reranker_tokenizer = rerankerTokenizerView.transfer();
         opts.reranker_weights = rerankerWeightsView.transfer();
         opts.ort_dylib_path = spec.ort_dylib_path.c_str();
-    } else {
-        opts.ort_dylib_path = nullptr;
     }
     opts.config_json = configJson.c_str();
     opts.emoji_overrides_json = emojiOverridesView.transfer();
     opts.symbol_overrides_json = symbolOverridesView.transfer();
     opts.clock_fn = &yivacySystemClock;
-    opts.clock_user_data = nullptr;
     opts.learning_store = spec.learning_store;
 
     YivacyEngine *rawEngine = nullptr;
@@ -678,7 +638,7 @@ EngineOpenResult openYivacyEngine(const EngineOpenSpec &spec) {
     res.open_stage = stage;
     if (rc == YIVACY_OK && rawEngine) {
         res.engine.reset(rawEngine);
-        res.reranker_active = useReranker;
+        res.reranker_active = effectiveParams.reranker_enabled;
     } else if (res.diagnostic.empty()) {
         std::ostringstream msg;
         msg << "yivacy_engine_open failed: code=" << rc << " stage=" << stage;

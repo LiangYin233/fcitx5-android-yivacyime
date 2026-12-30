@@ -93,6 +93,7 @@ def verify_apk(
             "libyivacy_dict_jni.so": (
                 "Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeCompileDirectory",
                 "Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeValidateBin",
+                "Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeValidateOctagram",
             ),
         }
         if expect_reranker:

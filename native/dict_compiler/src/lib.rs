@@ -26,26 +26,26 @@ fn error_json(message: impl AsRef<str>) -> Value {
     json!({"ok": false, "error": message.as_ref()})
 }
 
-unsafe fn read_required_path(ptr: *const c_char) -> Result<PathBuf, &'static str> {
+unsafe fn read_required_path(ptr: *const c_char) -> Result<PathBuf, Value> {
     if ptr.is_null() {
-        return Err("参数路径为空");
+        return Err(error_json("参数路径为空"));
     }
     // SAFETY: The caller supplies a readable NUL-terminated string.
     unsafe { CStr::from_ptr(ptr) }
         .to_str()
         .map(PathBuf::from)
-        .map_err(|_| "路径不是有效的 UTF-8 编码")
+        .map_err(|_| error_json("路径不是有效的 UTF-8 编码"))
 }
 
-unsafe fn read_required_str(ptr: *const c_char) -> Result<String, &'static str> {
+unsafe fn read_required_str(ptr: *const c_char) -> Result<String, Value> {
     if ptr.is_null() {
-        return Err("字符串参数为空");
+        return Err(error_json("字符串参数为空"));
     }
     // SAFETY: The caller supplies a readable NUL-terminated string.
     unsafe { CStr::from_ptr(ptr) }
         .to_str()
         .map(str::to_owned)
-        .map_err(|_| "字符串不是有效的 UTF-8 编码")
+        .map_err(|_| error_json("字符串不是有效的 UTF-8 编码"))
 }
 
 fn json_to_cstring(value: Value) -> *mut c_char {
@@ -129,12 +129,14 @@ where
         .map_err(|_| "词库处理线程发生内部异常".to_owned())
 }
 
-fn load_image_file(path: &Path) -> Result<MemoryDictionary, String> {
+fn map_file(path: &Path) -> Result<memmap2::Mmap, String> {
     let file = fs::File::open(path).map_err(|err| format!("打开文件失败: {err}"))?;
-    // SAFETY: Caller keeps `path` stable for the lifetime of the returned dictionary.
-    let mapping = unsafe { memmap2::MmapOptions::new().map(&file) }
-        .map_err(|err| format!("映射文件失败: {err}"))?;
-    MemoryDictionary::from_shared(Arc::new(mapping)).map_err(|err| err.to_string())
+    // SAFETY: Caller keeps `path` stable for the lifetime of the mapping.
+    unsafe { memmap2::MmapOptions::new().map(&file) }.map_err(|err| format!("映射文件失败: {err}"))
+}
+
+fn load_image_file(path: &Path) -> Result<MemoryDictionary, String> {
+    MemoryDictionary::from_shared(Arc::new(map_file(path)?)).map_err(|err| err.to_string())
 }
 
 struct LoadedDictSource {
@@ -253,9 +255,9 @@ pub unsafe extern "C" fn yivacy_compile_dictionary_dir(
         // SAFETY: The JNI caller holds the three strings until this call returns.
         let (src, bin, manifest) = unsafe {
             (
-                read_required_path(src_dir).map_err(error_json)?,
-                read_required_path(out_bin_path).map_err(error_json)?,
-                read_required_path(out_manifest_path).map_err(error_json)?,
+                read_required_path(src_dir)?,
+                read_required_path(out_bin_path)?,
+                read_required_path(out_manifest_path)?,
             )
         };
         let rows = run_with_large_stack("yivacy-dict-build", move || {
@@ -264,6 +266,23 @@ pub unsafe extern "C" fn yivacy_compile_dictionary_dir(
         .map_err(error_json)??;
         Ok(json!({"ok": true, "total_rows": rows}))
     })
+}
+
+/// Checks an Octagram image before replacing the installed model.
+///
+/// # Safety
+/// The path must be a readable NUL-terminated string and the file must remain
+/// unchanged until this function returns.
+#[no_mangle]
+pub unsafe extern "C" fn yivacy_validate_octagram(path: *const c_char) -> bool {
+    catch_unwind(|| {
+        // SAFETY: The caller holds the path string until this call returns.
+        let Ok(path) = (unsafe { read_required_path(path) }) else {
+            return false;
+        };
+        map_file(&path).is_ok_and(|bytes| yivacy_lm::validate_octagram_bytes(&bytes).is_ok())
+    })
+    .unwrap_or(false)
 }
 
 /// Validates a compiled dictionary image and returns its candidate count.
@@ -444,15 +463,16 @@ fn user_dictionary_state_impl(db_path: &Path, query: DictionaryQuery) -> Result<
     }))
 }
 
-fn update_existing_store<T>(
+fn update_existing_store<T, E: std::fmt::Display>(
     db_path: &Path,
-    update: impl FnOnce(&LearningStore) -> Result<T, Value>,
+    failure: &str,
+    update: impl FnOnce(&LearningStore) -> Result<T, E>,
 ) -> Result<Value, Value> {
     if !db_path.is_file() {
         return Ok(json!({"ok": true}));
     }
     let store = open_user_store(db_path)?;
-    update(&store)?;
+    update(&store).map_err(|err| error_json(format!("{failure}（{err}）")))?;
     store
         .flush()
         .map_err(|err| error_json(format!("保存用户词典失败（{err}）")))?;
@@ -465,43 +485,35 @@ fn user_dict_delete_impl(
     code: String,
     text: String,
 ) -> Result<Value, Value> {
-    update_existing_store(db_path, |store| {
-        store
-            .delete_dictionary_entry(layer, code, text)
-            .map_err(|err| error_json(format!("删除词条失败（{err}）")))
+    update_existing_store(db_path, "删除词条失败", |store| {
+        store.delete_dictionary_entry(layer, code, text)
     })
 }
 
 fn delete_bigram(db_path: &Path, previous: String, next: String) -> Result<Value, Value> {
-    update_existing_store(db_path, |store| {
-        store
-            .delete_bigram(previous, next)
-            .map_err(|err| error_json(format!("删除上下文搭配失败（{err}）")))
+    update_existing_store(db_path, "删除上下文搭配失败", |store| {
+        store.delete_bigram(previous, next)
     })
 }
 
 fn user_dict_clear_impl(db_path: &Path, scope: UserDictionaryClearScope) -> Result<Value, Value> {
-    update_existing_store(db_path, |store| {
-        store
-            .clear_dictionary(scope)
-            .map_err(|err| error_json(format!("清空用户词典失败（{err}）")))
+    update_existing_store(db_path, "清空用户词典失败", |store| {
+        store.clear_dictionary(scope)
     })
 }
 
 fn user_override_clear_impl(db_path: &Path, code: String, text: String) -> Result<Value, Value> {
-    update_existing_store(db_path, |store| {
-        store
-            .clear_override(code, text)
-            .map_err(|err| error_json(format!("删除候选覆盖失败（{err}）")))
+    update_existing_store(db_path, "删除候选覆盖失败", |store| {
+        store.clear_override(code, text)
     })
 }
 
 fn user_override_clear_all_impl(db_path: &Path) -> Result<Value, Value> {
-    update_existing_store(db_path, |store| {
-        store
-            .clear_all_overrides()
-            .map_err(|err| error_json(format!("清空候选覆盖失败（{err}）")))
-    })
+    update_existing_store(
+        db_path,
+        "清空候选覆盖失败",
+        LearningStore::clear_all_overrides,
+    )
 }
 
 fn user_dict_export_json_impl(db_path: &Path, out_json_path: &Path) -> Result<Value, Value> {
@@ -540,8 +552,8 @@ pub unsafe extern "C" fn yivacy_user_dictionary_state(
 ) -> *mut c_char {
     run_json_op("读取用户词典发生异常", || {
         // SAFETY: Caller supplies NUL-terminated UTF-8 strings.
-        let path = unsafe { read_required_path(db_path) }.map_err(error_json)?;
-        let query = unsafe { read_required_str(query) }.map_err(error_json)?;
+        let path = unsafe { read_required_path(db_path) }?;
+        let query = unsafe { read_required_str(query) }?;
         let query = serde_json::from_str(&query)
             .map_err(|err| error_json(format!("用户词典查询无效：{err}")))?;
         user_dictionary_state_impl(&path, query)
@@ -561,9 +573,9 @@ pub unsafe extern "C" fn yivacy_user_dict_delete_entry(
         // SAFETY: Caller supplies NUL-terminated UTF-8 strings.
         let (path, code, text) = unsafe {
             (
-                read_required_path(db_path).map_err(error_json)?,
-                read_required_str(code).map_err(error_json)?,
-                read_required_str(text).map_err(error_json)?,
+                read_required_path(db_path)?,
+                read_required_str(code)?,
+                read_required_str(text)?,
             )
         };
         match parse_clear_scope(layer)? {
@@ -585,7 +597,7 @@ pub unsafe extern "C" fn yivacy_user_dict_delete_entry(
 pub unsafe extern "C" fn yivacy_user_dict_clear(db_path: *const c_char, scope: u32) -> *mut c_char {
     run_json_op("清空用户词典发生异常", || {
         // SAFETY: Caller supplies NUL-terminated UTF-8 string.
-        let path = unsafe { read_required_path(db_path) }.map_err(error_json)?;
+        let path = unsafe { read_required_path(db_path) }?;
         let scope = parse_clear_scope(scope)?;
         user_dict_clear_impl(&path, scope)
     })
@@ -603,9 +615,9 @@ pub unsafe extern "C" fn yivacy_user_override_clear(
         // SAFETY: Caller supplies NUL-terminated UTF-8 strings.
         let (path, code, text) = unsafe {
             (
-                read_required_path(db_path).map_err(error_json)?,
-                read_required_str(code).map_err(error_json)?,
-                read_required_str(text).map_err(error_json)?,
+                read_required_path(db_path)?,
+                read_required_str(code)?,
+                read_required_str(text)?,
             )
         };
         user_override_clear_impl(&path, code, text)
@@ -618,7 +630,7 @@ pub unsafe extern "C" fn yivacy_user_override_clear(
 pub unsafe extern "C" fn yivacy_user_override_clear_all(db_path: *const c_char) -> *mut c_char {
     run_json_op("清空候选覆盖发生异常", || {
         // SAFETY: Caller supplies NUL-terminated UTF-8 string.
-        let path = unsafe { read_required_path(db_path) }.map_err(error_json)?;
+        let path = unsafe { read_required_path(db_path) }?;
         user_override_clear_all_impl(&path)
     })
 }
@@ -634,8 +646,8 @@ pub unsafe extern "C" fn yivacy_user_dict_export_json(
         // SAFETY: Caller supplies NUL-terminated UTF-8 strings.
         let (db, out) = unsafe {
             (
-                read_required_path(db_path).map_err(error_json)?,
-                read_required_path(out_json_path).map_err(error_json)?,
+                read_required_path(db_path)?,
+                read_required_path(out_json_path)?,
             )
         };
         user_dict_export_json_impl(&db, &out)
@@ -651,12 +663,7 @@ pub unsafe extern "C" fn yivacy_user_dict_merge_json(
 ) -> *mut c_char {
     run_json_op("合并用户数据备份发生异常", || {
         // SAFETY: Caller supplies NUL-terminated UTF-8 strings.
-        let (db, json) = unsafe {
-            (
-                read_required_path(db_path).map_err(error_json)?,
-                read_required_path(json_path).map_err(error_json)?,
-            )
-        };
+        let (db, json) = unsafe { (read_required_path(db_path)?, read_required_path(json_path)?) };
         user_dict_merge_json_impl(&db, &json)
     })
 }
@@ -664,6 +671,29 @@ pub unsafe extern "C" fn yivacy_user_dict_merge_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_octagram_before_installation() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("model.gram");
+        let name = CString::new(path.to_str().unwrap()).unwrap();
+        let check = |image: &[u8]| {
+            fs::write(&path, image).unwrap();
+            // SAFETY: The string and file remain stable throughout validation.
+            unsafe { yivacy_validate_octagram(name.as_ptr()) }
+        };
+        let mut image = [0u8; 52];
+        let header = b"Rime::Grammar/1.0";
+        image[..header.len()].copy_from_slice(header);
+        image[36..40].copy_from_slice(&2u32.to_le_bytes());
+        image[40..44].copy_from_slice(&4u32.to_le_bytes());
+        image[48..52].copy_from_slice(&1u32.to_le_bytes());
+        assert!(check(&image));
+        assert!(!check(&image[..40]));
+        image[48] = 0;
+        assert!(!check(&image));
+        assert!(!check(b"not a grammar"));
+    }
 
     #[test]
     fn compiles_multiple_dicts_and_validates_bin() {

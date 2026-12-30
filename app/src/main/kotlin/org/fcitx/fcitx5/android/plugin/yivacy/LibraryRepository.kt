@@ -160,15 +160,16 @@ internal class LibraryRepository(private val context: Context) {
             if (temporary.length() == 0L) {
                 return@withImportedFile Notice.Error("导入失败", "选择的模型文件为空。")
             }
+            if (!YivacyDictCompiler.validateOctagram(temporary)) {
+                return@withImportedFile Notice.Error("导入失败", "无法读取 Octagram 模型，请检查文件是否完整且符合 Rime::Grammar/1.0 格式。")
+            }
             replaceFile(temporary, octagramFile)
             prefs.edit().putString("octagram_name", name).apply()
             sync(octagramFile, "Octagram 模型已导入")
         }
     }
 
-    suspend fun compile(successMessage: String): Notice = compile(successMessage) {}
-
-    private suspend fun compile(successMessage: String, onLocalPublish: () -> Unit): Notice = withContext(NonCancellable) {
+    suspend fun compile(successMessage: String, onLocalPublish: () -> Unit = {}): Notice = withContext(NonCancellable) {
         // Keep the operation serialized even if the activity closes while the compiler is running.
         val staging = File(buildDir, ".compile-${UUID.randomUUID()}.tmp")
         buildDir.mkdirs()
@@ -287,7 +288,7 @@ internal class LibraryRepository(private val context: Context) {
         }
     }
 
-    private fun <T> withImportedFile(uri: Uri, destination: File, consume: (File) -> T): T {
+    private fun withImportedFile(uri: Uri, destination: File, consume: (File) -> Notice): Notice {
         val parent = checkNotNull(destination.parentFile)
         parent.mkdirs()
         val temporary = File(parent, ".${destination.name}.tmp")

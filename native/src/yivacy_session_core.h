@@ -22,6 +22,9 @@ enum class InterruptCommitOption {
     FirstCandidate = 2,
 };
 
+std::string candidateTokenPath(YivacySession *session, uint32_t candidateId);
+void breakContext(YivacySession *session);
+
 std::string interruptText(InterruptCommitOption mode, const YivacySnapshotView &view);
 
 inline constexpr const char *kRerankerOnnxFile = "yivacyime_lm_v6.int8.onnx";
@@ -37,46 +40,27 @@ private:
     std::deque<std::string> pending_;
 };
 
-struct SnapshotDeleter {
-    void operator()(YivacySnapshot *ptr) const noexcept { yivacy_snapshot_destroy(ptr); }
-};
-struct EngineDeleter {
-    void operator()(YivacyEngine *ptr) const noexcept { yivacy_engine_destroy(ptr); }
-};
-struct SessionDeleter {
-    void operator()(YivacySession *ptr) const noexcept { yivacy_session_destroy(ptr); }
-};
-struct LearningStoreDeleter {
-    void operator()(YivacyLearningStore *ptr) const noexcept {
-        if (ptr) {
-            yivacy_learning_store_flush(ptr);
-            yivacy_learning_store_destroy(ptr);
-        }
-    }
-};
-struct QueryDeleter {
-    void operator()(YivacyCandidateQuery *ptr) const noexcept { yivacy_query_destroy(ptr); }
-};
-struct QueryResultDeleter {
-    void operator()(YivacyCandidateQueryResult *ptr) const noexcept {
-        yivacy_query_result_destroy(ptr);
-    }
-};
-struct BufferDeleter {
-    void operator()(YivacyBuffer *ptr) const noexcept { yivacy_buffer_destroy(ptr); }
-};
-struct PredictionDeleter {
-    void operator()(YivacyPrediction *ptr) const noexcept { yivacy_prediction_destroy(ptr); }
+template <auto Destroy>
+struct FfiDeleter {
+    void operator()(auto *ptr) const noexcept { Destroy(ptr); }
 };
 
-using SnapshotPtr = std::unique_ptr<YivacySnapshot, SnapshotDeleter>;
-using EnginePtr = std::unique_ptr<YivacyEngine, EngineDeleter>;
-using SessionPtr = std::unique_ptr<YivacySession, SessionDeleter>;
-using LearningStorePtr = std::unique_ptr<YivacyLearningStore, LearningStoreDeleter>;
-using QueryPtr = std::unique_ptr<YivacyCandidateQuery, QueryDeleter>;
-using QueryResultPtr = std::unique_ptr<YivacyCandidateQueryResult, QueryResultDeleter>;
-using BufferPtr = std::unique_ptr<YivacyBuffer, BufferDeleter>;
-using PredictionPtr = std::unique_ptr<YivacyPrediction, PredictionDeleter>;
+template <typename T, auto Destroy>
+using FfiPtr = std::unique_ptr<T, FfiDeleter<Destroy>>;
+
+inline void closeLearningStore(YivacyLearningStore *store) {
+    yivacy_learning_store_flush(store);
+    yivacy_learning_store_destroy(store);
+}
+
+using SnapshotPtr = FfiPtr<YivacySnapshot, yivacy_snapshot_destroy>;
+using EnginePtr = FfiPtr<YivacyEngine, yivacy_engine_destroy>;
+using SessionPtr = FfiPtr<YivacySession, yivacy_session_destroy>;
+using LearningStorePtr = FfiPtr<YivacyLearningStore, closeLearningStore>;
+using QueryPtr = FfiPtr<YivacyCandidateQuery, yivacy_query_destroy>;
+using QueryResultPtr = FfiPtr<YivacyCandidateQueryResult, yivacy_query_result_destroy>;
+using BufferPtr = FfiPtr<YivacyBuffer, yivacy_buffer_destroy>;
+using PredictionPtr = FfiPtr<YivacyPrediction, yivacy_prediction_destroy>;
 
 /// Returns the privacy-safe error message from the most recent FFI call on this thread.
 inline std::string_view lastFfiError() noexcept {
@@ -144,23 +128,8 @@ struct EngineOpenResult {
 /// Returns the version string reported by the linked yivacy-ffi static library.
 std::string engineVersion();
 
-/// Computes the signed Unicode-scalar cursor delta to move from `cursorUtf8Bytes`
-/// to `targetCharIndex` within a UTF-8 `preedit` string (clamping negative or
-/// out-of-range targets to `[0, codepoint_count]`).
-int32_t computePreeditCursorDelta(std::string_view preedit,
-                                  size_t cursorUtf8Bytes,
-                                  int targetCharIndex) noexcept;
-
-/// Thread-safe system clock callback compatible with YivacyClockFn.
-extern "C" bool yivacySystemClock(void *user_data, YivacyLocalDateTime *out_time);
-
-/// Serializes EngineParameters JSON matching yivacy-rules' deny_unknown_fields schema.
-std::string serializeConfigJson(const RuntimeParameters &params);
-
-/// Verifies that all required ONNX reranker files and libonnxruntime.so exist and are readable.
-bool validateRerankerAssets(const std::string &rerankerDir,
-                            const std::string &ortDylibPath,
-                            std::string *reasonOut = nullptr);
+/// Convert a Fcitx character position to an engine UTF-8 byte offset.
+size_t preeditByteOffset(std::string_view preedit, size_t charIndex) noexcept;
 
 /// Opens a learning store at dbPath (creating parent directories if needed).
 LearningStorePtr openLearningStore(const std::string &dbPath, uint32_t *errorCodeOut = nullptr);

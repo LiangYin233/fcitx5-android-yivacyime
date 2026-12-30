@@ -1,4 +1,5 @@
 #include <jni.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +9,7 @@ extern char *yivacy_compile_dictionary_dir(
     const char *out_bin_path,
     const char *out_manifest_path);
 
+extern bool yivacy_validate_octagram(const char *path);
 extern int32_t yivacy_validate_dictionary_bin(
     const char *bin_path,
     uint64_t *out_rows);
@@ -30,7 +32,6 @@ extern char *yivacy_user_dict_merge_json(const char *db_path, const char *json_p
 
 extern void yivacy_dict_string_free(char *ptr);
 
-typedef char *(*one_str_fn)(const char *);
 typedef char *(*two_str_fn)(const char *, const char *);
 typedef char *(*three_str_fn)(const char *, const char *, const char *);
 
@@ -91,6 +92,9 @@ static void throw_java(JNIEnv *env, const char *className, const char *message) 
 }
 
 static char *copy_utf8(JNIEnv *env, jstring value) {
+    if (!value) {
+        return NULL;
+    }
     const size_t len = (size_t)(*env)->GetStringLength(env, value);
     char *output = len <= (SIZE_MAX - 1) / 3 ? malloc(len * 3 + 1) : NULL;
     if (!output) {
@@ -114,20 +118,7 @@ static char *copy_utf8(JNIEnv *env, jstring value) {
     return output;
 }
 
-static jbyteArray call_one_str_json(JNIEnv *env, jstring arg, one_str_fn fn) {
-    if (!arg) {
-        return NULL;
-    }
-    char *value = copy_utf8(env, arg);
-    char *outJson = value ? fn(value) : NULL;
-    free(value);
-    return own_json_to_jbyte_array(env, outJson);
-}
-
 static jbyteArray call_two_str_json(JNIEnv *env, jstring arg1, jstring arg2, two_str_fn fn) {
-    if (!arg1 || !arg2) {
-        return NULL;
-    }
     char *c1 = copy_utf8(env, arg1);
     char *c2 = c1 ? copy_utf8(env, arg2) : NULL;
     char *outJson = c2 ? fn(c1, c2) : NULL;
@@ -142,9 +133,6 @@ static jbyteArray call_three_str_json(
     jstring arg2,
     jstring arg3,
     three_str_fn fn) {
-    if (!arg1 || !arg2 || !arg3) {
-        return NULL;
-    }
     char *c1 = copy_utf8(env, arg1);
     char *c2 = c1 ? copy_utf8(env, arg2) : NULL;
     char *c3 = c2 ? copy_utf8(env, arg3) : NULL;
@@ -167,15 +155,25 @@ Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeCompileDire
         env, srcDir, outBinPath, outManifestPath, yivacy_compile_dictionary_dir);
 }
 
+JNIEXPORT jboolean JNICALL
+Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeValidateOctagram(
+    JNIEnv *env, jclass clazz, jstring path) {
+    (void)clazz;
+    char *file = copy_utf8(env, path);
+    if (!file) {
+        return JNI_FALSE;
+    }
+    bool valid = yivacy_validate_octagram(file);
+    free(file);
+    return valid ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jlong JNICALL
 Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeValidateBin(
     JNIEnv *env,
     jclass clazz,
     jstring binPath) {
     (void)clazz;
-    if (!binPath) {
-        return (jlong)-1;
-    }
     char *cPath = copy_utf8(env, binPath);
     if (!cPath) {
         return (jlong)-1;
@@ -213,7 +211,7 @@ Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeUserDictDel
     jstring code,
     jstring text) {
     (void)clazz;
-    if (!dbPath || layer < 0 || !code || !text) {
+    if (layer < 0) {
         return NULL;
     }
     char *cDb = copy_utf8(env, dbPath);
@@ -235,7 +233,7 @@ Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeUserDictCle
     jstring dbPath,
     jint scope) {
     (void)clazz;
-    if (!dbPath || scope < 0) {
+    if (scope < 0) {
         return NULL;
     }
     char *cDb = copy_utf8(env, dbPath);
@@ -281,5 +279,8 @@ Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeUserOverrid
     jclass clazz,
     jstring dbPath) {
     (void)clazz;
-    return call_one_str_json(env, dbPath, yivacy_user_override_clear_all);
+    char *path = copy_utf8(env, dbPath);
+    char *json = path ? yivacy_user_override_clear_all(path) : NULL;
+    free(path);
+    return own_json_to_jbyte_array(env, json);
 }

@@ -15,6 +15,8 @@ internal object YivacyDictCompiler {
 
     fun validateBin(binFile: File): Long = nativeValidateBin(binFile.absolutePath)
 
+    fun validateOctagram(file: File): Boolean = nativeValidateOctagram(file.absolutePath)
+
     fun engineVersion(): String? = nativeEngineVersion().utf8()
 
     fun userDictionaryState(dbFile: File, query: UserDictionaryQuery): String? =
@@ -52,6 +54,9 @@ internal object YivacyDictCompiler {
 
     @JvmStatic
     private external fun nativeValidateBin(binPath: String): Long
+
+    @JvmStatic
+    private external fun nativeValidateOctagram(path: String): Boolean
 
     @JvmStatic
     private external fun nativeEngineVersion(): ByteArray?
