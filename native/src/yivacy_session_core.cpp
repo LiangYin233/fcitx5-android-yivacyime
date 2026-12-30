@@ -29,8 +29,7 @@
 namespace yivacy {
 
 void breakContext(YivacySession *session) {
-    const YivacySessionOp op{YIVACY_SESSION_OP_BREAK_CONTEXT, 0, 0, nullptr};
-    yivacy_session_apply(session, &op, nullptr);
+    applyOp(session, YIVACY_SESSION_OP_BREAK_CONTEXT);
 }
 
 std::string candidateTokenPath(YivacySession *session, uint32_t candidateId) {

@@ -62,6 +62,20 @@ using QueryResultPtr = FfiPtr<YivacyCandidateQueryResult, yivacy_query_result_de
 using BufferPtr = FfiPtr<YivacyBuffer, yivacy_buffer_destroy>;
 using PredictionPtr = FfiPtr<YivacyPrediction, yivacy_prediction_destroy>;
 
+inline uint32_t applyOp(YivacySession *session,
+                        uint32_t kind,
+                        int64_t arg = 0,
+                        const char *text = nullptr,
+                        YivacySnapshot **out = nullptr) {
+    const YivacySessionOp op{kind, 0, arg, text};
+    return yivacy_session_apply(session, &op, out);
+}
+
+inline SnapshotPtr applySnap(YivacySession *session, uint32_t kind, int64_t arg = 0) {
+    YivacySnapshot *raw = nullptr;
+    return applyOp(session, kind, arg, nullptr, &raw) == YIVACY_OK ? SnapshotPtr(raw) : nullptr;
+}
+
 /// Returns the privacy-safe error message from the most recent FFI call on this thread.
 inline std::string_view lastFfiError() noexcept {
     const char *msg = yivacy_last_error_message();

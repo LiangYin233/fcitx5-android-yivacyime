@@ -46,14 +46,6 @@ uint64_t nextSessionToken() {
     return ++counter;
 }
 
-SnapshotPtr captureSessionSnapshot(YivacySession *session, uint32_t flags) {
-    YivacySnapshot *raw = nullptr;
-    if (!session || yivacy_session_snapshot(session, flags, &raw) != YIVACY_OK) {
-        return nullptr;
-    }
-    return SnapshotPtr(raw);
-}
-
 std::string formatFfiError(uint32_t code) {
     std::string out = "code=" + std::to_string(code);
     if (const auto detail = lastFfiError(); !detail.empty()) {
@@ -82,23 +74,6 @@ bool isComposingInputChar(uint32_t cp, bool inExtensionMode = false) {
     return cp == '\'';
 }
 
-SnapshotPtr applySessionOp(YivacySession *session, uint32_t kind, int64_t arg = 0) {
-    YivacySnapshot *raw = nullptr;
-    const YivacySessionOp op{kind, 0, arg, nullptr};
-    return yivacy_session_apply(session, &op, &raw) == YIVACY_OK ? SnapshotPtr(raw) : nullptr;
-}
-
-// Commits the default candidate and clears the preedit, without scheduling an
-// off-thread candidate query: the composition is over.
-void commitComposition(YivacyState *state) {
-    if (!state->ensureCurrentCandidates()) {
-        return;
-    }
-    if (auto snap = applySessionOp(state->session(), YIVACY_SESSION_OP_COMMIT)) {
-        state->renderSnapshot(yivacy_snapshot_view(snap.get()));
-    }
-}
-
 template <typename List = fcitx::CommonCandidateList, typename... Args>
 std::unique_ptr<List> makeCandidateList(Args &&...args) {
     auto list = std::make_unique<List>(std::forward<Args>(args)...);
@@ -120,7 +95,7 @@ bool handleCandidateListKey(fcitx::InputContext *ic,
             const int cursor = list->cursorIndex();
             list->candidate(cursor >= 0 && cursor < list->size() ? cursor : 0).select(ic);
         } else {
-            commitComposition(state);
+            state->commitComposition();
         }
         return true;
     }
@@ -473,12 +448,14 @@ void YivacyState::commitInterrupted() {
     const uint32_t flags = mode == InterruptCommitOption::Pinyin
                                ? YIVACY_SNAPSHOT_FLAG_OMIT_CANDIDATES
                                : 0;
-    const auto snapshot = captureSessionSnapshot(session_.get(), flags);
-    if (const auto *view = yivacy_snapshot_view(snapshot.get())) {
-        const auto text = interruptText(mode, *view);
-        if (!text.empty()) {
-            ic_->commitString(text);
-        }
+    YivacySnapshot *raw = nullptr;
+    if (yivacy_session_snapshot(session_.get(), flags, &raw) != YIVACY_OK) {
+        return;
+    }
+    const SnapshotPtr snapshot(raw);
+    const auto text = interruptText(mode, *yivacy_snapshot_view(snapshot.get()));
+    if (!text.empty()) {
+        ic_->commitString(text);
     }
 }
 
@@ -486,16 +463,14 @@ void YivacyState::resetSession() {
     surrounding_ = {};
     ++querySeq_;
     if (session_) {
-        const YivacySessionOp reset{YIVACY_SESSION_OP_RESET, 0, 0, nullptr};
-        yivacy_session_apply(session_.get(), &reset, nullptr);
+        applyOp(session_.get(), YIVACY_SESSION_OP_RESET);
     }
     clearUi();
 }
 
 void YivacyState::cancelComposition() {
     ++querySeq_;
-    const YivacySessionOp cancel{YIVACY_SESSION_OP_CANCEL, 0, 0, nullptr};
-    yivacy_session_apply(session_.get(), &cancel, nullptr);
+    applyOp(session_.get(), YIVACY_SESSION_OP_CANCEL);
     clearUi();
 }
 
@@ -530,19 +505,21 @@ bool YivacyState::ensureCurrentCandidates() {
     // A selection key can overtake the worker. Retire its ticket before resolving
     // the current input so its completion cannot replace the selected list.
     ++querySeq_;
-    auto snap = applySessionOp(session_.get(), YIVACY_SESSION_OP_REFRESH_CANDIDATES);
-    if (!snap) {
-        return false;
-    }
-    renderSnapshot(yivacy_snapshot_view(snap.get()));
-    return candidatesCurrent_;
+    return renderSnapshot(applySnap(session_.get(), YIVACY_SESSION_OP_REFRESH_CANDIDATES)) &&
+           candidatesCurrent_;
 }
 
-void YivacyState::renderSnapshot(const YivacySnapshotView *view) {
-    if (!ic_ || !view) {
-        return;
+void YivacyState::commitComposition() {
+    if (ensureCurrentCandidates()) {
+        renderSnapshot(applySnap(session_.get(), YIVACY_SESSION_OP_COMMIT));
     }
+}
 
+bool YivacyState::renderSnapshot(SnapshotPtr snapshot) {
+    if (!snapshot) {
+        return false;
+    }
+    const auto *view = yivacy_snapshot_view(snapshot.get());
     std::string predictionContext;
     if (view->committed.has_commit && view->committed.text &&
         view->committed.text[0] != '\0') {
@@ -563,7 +540,7 @@ void YivacyState::renderSnapshot(const YivacySnapshotView *view) {
         if (addon_ && !predictionContext.empty()) {
             addon_->requestPredictions(ic_, std::move(predictionContext));
         }
-        return;
+        return true;
     }
     candidatesCurrent_ = view->candidates_current;
     panel.setAuxUp(fcitx::Text());
@@ -600,6 +577,7 @@ void YivacyState::renderSnapshot(const YivacySnapshotView *view) {
 
     ic_->updatePreedit();
     ic_->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+    return true;
 }
 
 YivacyAddon::YivacyAddon(fcitx::Instance *instance)
@@ -1081,11 +1059,7 @@ void YivacyAddon::onWorkerResult(QueryTicket ticket,
     auto holder = std::make_shared<QueryResultPtr>(std::move(result));
     auto alive = alive_;
     instance_->eventDispatcher().schedule([this, alive, ticket, holder]() {
-        QueryResultPtr localResult = std::move(*holder);
-        if (!alive || !alive->load(std::memory_order_acquire) || !localResult) {
-            return;
-        }
-        if (!instance_ || ticket.engine_generation != engineGeneration_) {
+        if (!alive->load(std::memory_order_acquire) || ticket.engine_generation != engineGeneration_) {
             return;
         }
 
@@ -1103,13 +1077,12 @@ void YivacyAddon::onWorkerResult(QueryTicket ticket,
             return;
         }
 
-        bool applied = false;
-        YivacySnapshot *rawSnap = nullptr;
-        const uint32_t rc = yivacy_session_apply_query(
-            targetState->session(), localResult.release(), &applied, &rawSnap);
-        SnapshotPtr snap(rawSnap);
-        if (rc == YIVACY_OK && applied && snap) {
-            targetState->renderSnapshot(yivacy_snapshot_view(snap.get()));
+        YivacySnapshot *raw = nullptr;
+        // Stale and cancelled results return OK without a snapshot.
+        const auto rc = yivacy_session_apply_query(targetState->session(), holder->release(),
+                                                    nullptr, &raw);
+        if (rc == YIVACY_OK) {
+            targetState->renderSnapshot(SnapshotPtr(raw));
         }
     });
 }
@@ -1259,26 +1232,22 @@ void YivacyAddon::clearPredictionUi(fcitx::InputContext *ic) {
 void YivacyAddon::selectCandidateById(fcitx::InputContext *ic, uint32_t candidateId) {
     auto *state = ic->propertyFor(&factory_);
     if (state && state->isComposing()) {
-        applyEditAndSchedule(state, applySessionOp(state->session(),
-                                                   YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED,
-                                                   candidateId));
+        applyEdit(state, YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED, candidateId);
     }
 }
 
-void YivacyAddon::applyEditAndSchedule(YivacyState *state, SnapshotPtr snap) {
-    if (!snap) {
-        return;
+bool YivacyAddon::applyEdit(YivacyState *state, uint32_t kind, int64_t arg) {
+    if (!state->renderSnapshot(applySnap(state->session(), kind, arg))) {
+        return false;
     }
-    const auto *view = yivacy_snapshot_view(snap.get());
-    state->renderSnapshot(view);
-    if (state->isComposing() && !view->candidates_current) {
+    if (state->needsCandidates()) {
         scheduleCandidateQuery(state);
     }
+    return true;
 }
 
 bool YivacyAddon::handleComposingKey(fcitx::InputContext *ic,
                                      YivacyState *state,
-                                     YivacySession *session,
                                      const fcitx::Key &key,
                                      bool inExtensionMode) {
     if (key.check(FcitxKey_Escape)) {
@@ -1286,22 +1255,21 @@ bool YivacyAddon::handleComposingKey(fcitx::InputContext *ic,
         return true;
     }
     if (key.check(FcitxKey_BackSpace)) {
-        applyEditAndSchedule(state, applySessionOp(session, YIVACY_SESSION_OP_EDIT_BACKSPACE));
+        applyEdit(state, YIVACY_SESSION_OP_EDIT_BACKSPACE);
         return true;
     }
     if (key.check(FcitxKey_Delete)) {
-        applyEditAndSchedule(state, applySessionOp(session, YIVACY_SESSION_OP_EDIT_DELETE));
+        applyEdit(state, YIVACY_SESSION_OP_EDIT_DELETE);
         return true;
     }
     if (key.check(FcitxKey_Home) || key.check(FcitxKey_End)) {
         const auto offset = key.check(FcitxKey_Home) ? 0 : state->preedit().size();
-        applyEditAndSchedule(state, applySessionOp(session, YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO,
-                                                   static_cast<int64_t>(offset)));
+        applyEdit(state, YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO, static_cast<int64_t>(offset));
         return true;
     }
     if (key.check(FcitxKey_Left) || key.check(FcitxKey_Right)) {
         const int delta = key.check(FcitxKey_Left) ? -1 : 1;
-        applyEditAndSchedule(state, applySessionOp(session, YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, delta));
+        applyEdit(state, YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, delta);
         return true;
     }
     if (key.check(FcitxKey_Return) || key.check(FcitxKey_KP_Enter)) {
@@ -1326,7 +1294,7 @@ bool YivacyAddon::handleChinesePunctuationKey(YivacyState *state,
     // While composing, the apostrophe stays the pinyin syllable separator.
     if (quote == QuoteKind::Double || (quote == QuoteKind::Single && !composing)) {
         if (composing) {
-            commitComposition(state);
+            state->commitComposition();
         }
         state->commitExternal(
             quotePunctuation(quote, state->takeQuoteClosing(quote == QuoteKind::Single)));
@@ -1336,7 +1304,7 @@ bool YivacyAddon::handleChinesePunctuationKey(YivacyState *state,
     if (const char *punct =
             chinesePunctuation(key.sym(), key.states().test(fcitx::KeyState::Shift))) {
         if (composing) {
-            commitComposition(state);
+            state->commitComposition();
         }
         state->commitExternal(punct);
         keyEvent.filterAndAccept();
@@ -1345,7 +1313,7 @@ bool YivacyAddon::handleChinesePunctuationKey(YivacyState *state,
     if (composing && cp >= 0x20 && cp != 0x7F && !isComposingInputChar(cp)) {
         // Not part of the Chinese punctuation set: keep the character as the
         // client sends it, but end the composition so no preedit is left.
-        commitComposition(state);
+        state->commitComposition();
         return true;
     }
     return false;
@@ -1359,8 +1327,7 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
 
     auto *ic = keyEvent.inputContext();
     auto *state = ic ? ic->propertyFor(&factory_) : nullptr;
-    YivacySession *session = state ? state->ensureSession() : nullptr;
-    if (!session) {
+    if (!state || !state->ensureSession()) {
         return;
     }
 
@@ -1391,7 +1358,7 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
         }
     }
 
-    if (composing && handleComposingKey(ic, state, session, key, inExtensionMode)) {
+    if (composing && handleComposingKey(ic, state, key, inExtensionMode)) {
         keyEvent.filterAndAccept();
         return;
     }
@@ -1412,9 +1379,7 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
     }
 
     const uint32_t normalized = (cp >= 'A' && cp <= 'Z') ? (cp - 'A' + 'a') : cp;
-    if (auto snap =
-            applySessionOp(session, YIVACY_SESSION_OP_EDIT_CHAR, static_cast<int64_t>(normalized))) {
-        applyEditAndSchedule(state, std::move(snap));
+    if (applyEdit(state, YIVACY_SESSION_OP_EDIT_CHAR, normalized)) {
         keyEvent.filterAndAccept();
     }
 }
@@ -1451,8 +1416,7 @@ void YivacyAddon::invokeActionImpl(const fcitx::InputMethodEntry &entry,
     }
 
     const auto offset = preeditByteOffset(state->preedit(), cursor);
-    applyEditAndSchedule(state, applySessionOp(state->session(), YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO,
-                                               static_cast<int64_t>(offset)));
+    applyEdit(state, YIVACY_SESSION_OP_EDIT_MOVE_CURSOR_TO, static_cast<int64_t>(offset));
     event.filter();
 }
 

@@ -136,20 +136,8 @@ bool candidateHasAttribute(const YivacySnapshot *snap,
     return false;
 }
 
-uint32_t applyOp(YivacySession *session,
-                 uint32_t kind,
-                 int64_t arg = 0,
-                 const char *text = nullptr,
-                 YivacySnapshot **out = nullptr) {
-    const YivacySessionOp op{kind, 0, arg, text};
-    return yivacy_session_apply(session, &op, out);
-}
-
-yivacy::SnapshotPtr applySnap(YivacySession *session, uint32_t kind, int64_t arg = 0) {
-    YivacySnapshot *raw = nullptr;
-    return applyOp(session, kind, arg, nullptr, &raw) == YIVACY_OK ? yivacy::SnapshotPtr(raw)
-                                                                   : nullptr;
-}
+using yivacy::applyOp;
+using yivacy::applySnap;
 
 uint32_t insertText(YivacySession *session, const char *text) {
     return applyOp(session, YIVACY_SESSION_OP_EDIT_INSERT_TEXT, 0, text);
@@ -579,11 +567,10 @@ int runQueryAndCheckOnnx(YivacySession *session) {
     REQUIRE(yivacy_query_run(q, &r) == YIVACY_OK);
     REQUIRE(r != nullptr);
 
-    bool applied = false;
     YivacySnapshot *snapRaw = nullptr;
-    REQUIRE(yivacy_session_apply_query(session, r, &applied, &snapRaw) == YIVACY_OK);
+    REQUIRE(yivacy_session_apply_query(session, r, nullptr, &snapRaw) == YIVACY_OK);
     yivacy::SnapshotPtr snap(snapRaw);
-    REQUIRE(applied);
+    REQUIRE(snap != nullptr);
     const auto *view = yivacy_snapshot_view(snap.get());
     REQUIRE(view != nullptr);
     REQUIRE(view->candidate_count > 0);

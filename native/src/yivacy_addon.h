@@ -93,7 +93,9 @@ public:
     bool isComposing() const noexcept { return !preedit_.empty(); }
     std::string_view preedit() const noexcept { return preedit_; }
 
-    void renderSnapshot(const YivacySnapshotView *view);
+    void commitComposition();
+    bool needsCandidates() const noexcept { return isComposing() && !candidatesCurrent_; }
+    bool renderSnapshot(SnapshotPtr snapshot);
     void clearUi();
 
     /// Next-character predictions shown while no composition is active.
@@ -202,10 +204,9 @@ private:
     void destroyAllSessions(bool cancelQueries = false);
     void syncSurroundingText(fcitx::InputContext *ic);
     void scheduleCandidateQuery(YivacyState *state);
-    void applyEditAndSchedule(YivacyState *state, SnapshotPtr snap);
+    bool applyEdit(YivacyState *state, uint32_t kind, int64_t arg = 0);
     bool handleComposingKey(fcitx::InputContext *ic,
                             YivacyState *state,
-                            YivacySession *session,
                             const fcitx::Key &key,
                             bool inExtensionMode);
     bool handleChinesePunctuationKey(YivacyState *state,
