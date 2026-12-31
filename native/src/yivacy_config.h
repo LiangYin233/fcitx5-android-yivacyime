@@ -147,6 +147,22 @@ using InterruptCommitConfigOption =
     fcitx::OptionWithAnnotation<InterruptCommitOption, EnumOptionAnnotation<InterruptCommitOption>>;
 
 FCITX_CONFIGURATION(
+    YivacyModelConfig,
+    BoolTooltipOption rerankerEnabled{
+        this, "RerankerEnabled", "神经重排", true, {}, {},
+        fcitx::ToolTipAnnotation("使用本地 YivacyIME-LM 模型调整长句候选顺序")};
+    BoolTooltipOption rerankerContextEnabled{
+        this, "RerankerContextEnabled", "神经重排上下文", true, {}, {},
+        fcitx::ToolTipAnnotation("重排时参考本次会话已上屏的文字或光标前的内容")};
+    BoolTooltipOption octagramEnabled{
+        this, "OctagramEnabled", "Octagram 搭配模型", true, {}, {},
+        fcitx::ToolTipAnnotation("使用已同步的 octagram.gram 匹配长句中的词语搭配")};
+    BoolTooltipOption octagramContextEnabled{
+        this, "OctagramContextEnabled", "Octagram 上下文", true, {}, {},
+        fcitx::ToolTipAnnotation("匹配搭配时参考本次会话已上屏的文字或光标前的内容")};
+);
+
+FCITX_CONFIGURATION(
     YivacyConfig,
     BoolTooltipOption predictionEnabled{
         this, "PredictionEnabled", "联想预测", true, {}, {},
@@ -184,18 +200,9 @@ FCITX_CONFIGURATION(
         this, "CandidateTags", "候选标签", {}, {}, {},
         fcitx::ToolTipAnnotation("选择候选词旁显示的来源、模型和纠错标签")};
 
-    BoolTooltipOption rerankerEnabled{
-        this, "RerankerEnabled", "神经重排", true, {}, {},
-        fcitx::ToolTipAnnotation("使用本地 YivacyIME-LM 模型调整长句候选顺序")};
-    BoolTooltipOption rerankerContextEnabled{
-        this, "RerankerContextEnabled", "神经重排上下文", true, {}, {},
-        fcitx::ToolTipAnnotation("重排时参考本次会话已上屏的文字或光标前的内容")};
-    BoolTooltipOption octagramEnabled{
-        this, "OctagramEnabled", "Octagram 搭配模型", true, {}, {},
-        fcitx::ToolTipAnnotation("使用已同步的 octagram.gram 匹配长句中的词语搭配")};
-    BoolTooltipOption octagramContextEnabled{
-        this, "OctagramContextEnabled", "Octagram 上下文", true, {}, {},
-        fcitx::ToolTipAnnotation("匹配搭配时参考本次会话已上屏的文字或光标前的内容")};
+    fcitx::OptionWithAnnotation<YivacyModelConfig, fcitx::ToolTipAnnotation> models{
+        this, "Models", "语言模型", {}, {}, {},
+        fcitx::ToolTipAnnotation("神经重排、Octagram 搭配模型及上下文设置")};
 );
 
 inline RuntimeParameters toRuntimeParameters(const YivacyConfig &cfg,
@@ -211,12 +218,12 @@ inline RuntimeParameters toRuntimeParameters(const YivacyConfig &cfg,
     p.fuzzy.in_ing = *cfg.fuzzy->inIng;
     p.fuzzy.n_l = *cfg.fuzzy->nl;
     p.fuzzy.f_h = *cfg.fuzzy->fh;
-    p.octagram_context_enabled = *cfg.octagramContextEnabled;
+    p.octagram_context_enabled = *cfg.models->octagramContextEnabled;
     p.emoji_enabled = *cfg.emojiEnabled;
     p.symbol_enabled = *cfg.symbolEnabled;
     p.opencc_profile = static_cast<uint32_t>(*cfg.openccProfile);
-    p.reranker_enabled = allowReranker && *cfg.rerankerEnabled;
-    p.reranker_context_enabled = *cfg.rerankerContextEnabled;
+    p.reranker_enabled = allowReranker && *cfg.models->rerankerEnabled;
+    p.reranker_context_enabled = *cfg.models->rerankerContextEnabled;
     p.learning_enabled = *cfg.learningEnabled;
     return p;
 }

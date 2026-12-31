@@ -22,6 +22,44 @@ enum class InterruptCommitOption {
     FirstCandidate = YIVACY_INTERRUPT_FIRST,
 };
 
+enum class LogicalKeyKind : uint32_t {
+    Character = 0,
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Home,
+    End,
+    Escape,
+    Enter,
+};
+
+struct LogicalKeyEvent {
+    LogicalKeyKind kind = LogicalKeyKind::Character;
+    uint32_t unicode = 0; // Unicode scalar when kind == Character
+};
+
+struct CandidatePage {
+    const uint32_t *ids = nullptr;
+    size_t count = 0;
+    size_t selected = 0;
+    size_t page_size = 9;
+    bool current = false;
+};
+
+struct KeyRouteResult {
+    ffi::Update update{YIVACY_OK, {}};
+    bool consumed = false;
+    bool allow_punctuation = false;
+};
+
+KeyRouteResult routeLogicalKey(YivacySession *session,
+                               LogicalKeyEvent key,
+                               bool composing,
+                               bool extension,
+                               const CandidatePage &page,
+                               uint32_t mode = YIVACY_QUERY_ASYNC);
+
 std::string candidateTokenPath(YivacySession *session, uint32_t candidateId);
 void breakContext(YivacySession *session);
 

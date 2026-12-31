@@ -66,18 +66,18 @@ std::string formatFfiError(uint32_t code) {
 
 constexpr uint16_t kPageSize = 9;
 
-uint32_t logicalKey(const fcitx::Key &key) {
+LogicalKeyEvent logicalKey(const fcitx::Key &key) {
     switch (key.sym()) {
-    case FcitxKey_BackSpace: return YIVACY_KEY_BACKSPACE;
-    case FcitxKey_Delete: return YIVACY_KEY_DELETE;
-    case FcitxKey_Left: return YIVACY_KEY_LEFT;
-    case FcitxKey_Right: return YIVACY_KEY_RIGHT;
-    case FcitxKey_Home: return YIVACY_KEY_HOME;
-    case FcitxKey_End: return YIVACY_KEY_END;
-    case FcitxKey_Escape: return YIVACY_KEY_ESCAPE;
+    case FcitxKey_BackSpace: return {LogicalKeyKind::Backspace, 0};
+    case FcitxKey_Delete: return {LogicalKeyKind::Delete, 0};
+    case FcitxKey_Left: return {LogicalKeyKind::Left, 0};
+    case FcitxKey_Right: return {LogicalKeyKind::Right, 0};
+    case FcitxKey_Home: return {LogicalKeyKind::Home, 0};
+    case FcitxKey_End: return {LogicalKeyKind::End, 0};
+    case FcitxKey_Escape: return {LogicalKeyKind::Escape, 0};
     case FcitxKey_Return:
-    case FcitxKey_KP_Enter: return YIVACY_KEY_ENTER;
-    default: return fcitx::Key::keySymToUnicode(key.sym());
+    case FcitxKey_KP_Enter: return {LogicalKeyKind::Enter, 0};
+    default: return {LogicalKeyKind::Character, fcitx::Key::keySymToUnicode(key.sym())};
     }
 }
 
@@ -411,6 +411,7 @@ void YivacyState::destroySession() {
     surrounding_ = {};
     ++querySeq_;
     composing_ = false;
+    extension_ = false;
     privateInput_ = false;
     nextSingleQuoteClosing_ = nextDoubleQuoteClosing_ = false;
     session_.reset();
@@ -425,6 +426,7 @@ bool YivacyState::hasPredictions() const {
 
 void YivacyState::clearUi() {
     composing_ = false;
+    extension_ = false;
     if (!ic_) {
         return;
     }
@@ -468,6 +470,7 @@ void YivacyState::renderSnapshot(ffi::Snapshot snapshot) {
         return;
     }
     composing_ = true;
+    extension_ = (view->teardown_policy == YIVACY_TEARDOWN_CANCEL_COMPOSITION);
     const bool clientPreedit = ic_->capabilityFlags().test(fcitx::CapabilityFlag::Preedit);
 
     // Core may commit clientPreedit before deactivate() on focus-out.
@@ -522,7 +525,7 @@ YivacyAddon::YivacyAddon(fcitx::Instance *instance)
       factory_([this](fcitx::InputContext &ic) { return new YivacyState(this, &ic); }) {
     FCITX_INFO() << "Yivacy engine version " << engineVersion();
 
-    fcitx::readAsIni(config_, "conf/yivacy.conf");
+    readConfig();
 
     worker_ = std::make_unique<CandidateWorker>(
         [this](QueryTicket ticket, uint32_t statusCode, ffi::Result result) {
@@ -705,7 +708,7 @@ void YivacyAddon::openEngineFromConfig(EngineConfigSnapshot snapshot) {
 EngineConfigSnapshot YivacyAddon::currentEngineConfig() const {
     return {
         inspectFileSignature(locateYivacyData("yivacy/dictionary.bin")),
-        *config_.octagramEnabled
+        *config_.models->octagramEnabled
             ? inspectFileSignature(locateYivacyData("yivacy/octagram.gram"))
             : FileSignature{},
         toRuntimeParameters(config_, kBuildHasReranker),
@@ -877,8 +880,20 @@ void YivacyAddon::updateActionStates(bool notifyIcs) {
     });
 }
 
+// The model subpage is a UI grouping. Keep its four INI keys at the root.
+void YivacyAddon::readConfig() {
+    fcitx::RawConfig raw;
+    fcitx::readAsIni(raw, "conf/yivacy.conf");
+    config_.load(raw);
+    config_.models.mutableValue()->load(raw);
+}
+
 void YivacyAddon::saveConfigAndApply(bool checkEngine) {
-    fcitx::safeSaveAsIni(config_, "conf/yivacy.conf");
+    fcitx::RawConfig raw;
+    config_.save(raw);
+    raw.remove(config_.models.path());
+    config_.models->save(raw);
+    fcitx::safeSaveAsIni(raw, "conf/yivacy.conf");
     applyConfig(checkEngine);
 }
 
@@ -926,7 +941,7 @@ void YivacyAddon::setConfig(const fcitx::RawConfig &raw) {
 }
 
 void YivacyAddon::reloadConfig() {
-    fcitx::readAsIni(config_, "conf/yivacy.conf");
+    readConfig();
     applyConfig();
 }
 
@@ -1163,7 +1178,7 @@ void YivacyAddon::selectCandidateById(fcitx::InputContext *ic, uint32_t candidat
     auto *state = ic->propertyFor(&factory_);
     if (state && state->isComposing()) {
         applyUpdate(state, ffi::apply(state->session(),
-                                      {YIVACY_SESSION_OP_SELECT_CANDIDATE_DEFERRED, 0, candidateId, nullptr}));
+                                      {YIVACY_SESSION_OP_SELECT_CANDIDATE, 0, candidateId, nullptr}));
     }
 }
 
@@ -1215,36 +1230,57 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
         return;
     }
 
-    YivacyKeyEvent event{};
-    event.key = logicalKey(key);
-    if (!event.key) {
-        return;
-    }
-    event.page_len = kPageSize;
-    if (list) {
-        event.generation = *list->generation;
-        event.page_start = list->currentPage() * kPageSize;
-        event.selected_index = std::max(0, list->cursorIndex());
-    }
-    auto update = ffi::route(state->session(), event);
-    const bool punctuation = update.allow_punctuation && *config_.chinesePunctuation;
-    if (update.consumed) {
-        keyEvent.filterAndAccept();
-    }
-    applyUpdate(state, std::move(update));
-    if (!punctuation) {
+    const LogicalKeyEvent event = logicalKey(key);
+    if (event.kind == LogicalKeyKind::Character && event.unicode == 0) {
         return;
     }
 
-    if (state->isComposing()) {
-        applyUpdate(state, ffi::apply(state->session(),
-                                      {YIVACY_SESSION_OP_COMMIT_CURRENT, 0, 0, nullptr}));
+    std::array<uint32_t, kPageSize> pageIds{};
+    CandidatePage page;
+    page.page_size = kPageSize;
+    if (list) {
+        const size_t count = std::min<size_t>(std::max(0, list->size()), kPageSize);
+        for (size_t i = 0; i < count; ++i) {
+            pageIds[i] = static_cast<const YivacyCandidateWord &>(
+                             list->candidate(static_cast<int>(i)))
+                             .candidateId();
+        }
+        page.ids = pageIds.data();
+        page.count = count;
+        const int cursor = list->cursorIndex();
+        page.selected = (cursor >= 0 && static_cast<size_t>(cursor) < count)
+                            ? static_cast<size_t>(cursor)
+                            : 0;
+        page.current = true;
     }
+
+    auto routed = routeLogicalKey(state->session(), event, composing, state->isExtension(), page);
+    if (routed.consumed) {
+        keyEvent.filterAndAccept();
+    }
+    applyUpdate(state, std::move(routed.update));
+    if (!routed.allow_punctuation || !*config_.chinesePunctuation) {
+        return;
+    }
+
     const auto quote = quoteKind(key.sym());
     const char *text = quote == QuoteKind::None
         ? chinesePunctuation(key.sym(), key.states().test(fcitx::KeyState::Shift))
         : quotePunctuation(quote, state->takeQuoteClosing(quote == QuoteKind::Single));
-    if (text) {
+    if (state->isComposing()) {
+        if (text) {
+            const int64_t selectedId =
+                (page.current && page.selected < page.count)
+                    ? static_cast<int64_t>(page.ids[page.selected])
+                    : -1;
+            applyUpdate(state, ffi::apply(state->session(),
+                                          {YIVACY_SESSION_OP_COMMIT_WITH_SUFFIX, 0, selectedId, text}));
+            keyEvent.filterAndAccept();
+        } else {
+            applyUpdate(state, ffi::apply(state->session(),
+                                          {YIVACY_SESSION_OP_COMMIT_CURRENT, 0, 0, nullptr}));
+        }
+    } else if (text) {
         state->commitExternal(text);
         keyEvent.filterAndAccept();
     }

@@ -92,6 +92,7 @@ public:
         return ticket.session_token == sessionToken_ && ticket.query_seq == querySeq_;
     }
     bool isComposing() const noexcept { return composing_; }
+    bool isExtension() const noexcept { return extension_; }
     void renderSnapshot(ffi::Snapshot snapshot);
     void updateTokenPath();
     void clearUi();
@@ -117,6 +118,7 @@ private:
     uint64_t sessionToken_ = 0;
     uint64_t querySeq_ = 0;
     bool composing_ = false;
+    bool extension_ = false;
     bool privateInput_ = false;
     bool nextSingleQuoteClosing_ = false;
     bool nextDoubleQuoteClosing_ = false;
@@ -187,6 +189,7 @@ private:
     void setOpenCCProfile(OpenCCProfileOption profile);
     void toggleOpenCC();
     void toggleOption(BoolTooltipOption &option, bool checkEngine = true);
+    void readConfig();
     void saveConfigAndApply(bool checkEngine = true);
     void reloadIfDataChanged(bool checkPendingUserDb = false);
     EngineConfigSnapshot currentEngineConfig() const;

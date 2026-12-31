@@ -76,25 +76,6 @@ internal fun DictionaryManagementScreen(
     var selection by remember(sources, library?.directBin, names) { mutableStateOf(emptySet<String>()) }
     BackHandler(enabled = active && selection.isNotEmpty()) { selection = emptySet() }
     Column(Modifier.fillMaxSize()) {
-        if (selection.isNotEmpty()) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("已选 ${selection.size} 项", style = MaterialTheme.typography.titleMedium)
-                TextButton(onClick = { selection = emptySet() }) { Text("取消选择") }
-                TextButton(
-                    onClick = {
-                        if (sources.isEmpty()) onClear() else onRemove(names.filter { it in selection })
-                    },
-                    colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error,
-                    ),
-                ) { Text("移除所选") }
-            }
-            HorizontalDivider()
-        }
         ScrollableList(
             state = rememberLazyListState(),
             modifier = Modifier.weight(1f),
@@ -143,6 +124,31 @@ internal fun DictionaryManagementScreen(
             }
             item(key = "model") {
                 ModelSection(library.octagram, onImportModel, onExportModel, onRemoveModel)
+            }
+        }
+        if (selection.isNotEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shadowElevation = 6.dp,
+            ) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("已选 ${selection.size} 项", style = MaterialTheme.typography.titleMedium)
+                    TextButton(onClick = { selection = emptySet() }) { Text("取消选择") }
+                    TextButton(
+                        onClick = {
+                            if (sources.isEmpty()) onClear() else onRemove(names.filter { it in selection })
+                        },
+                        colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error,
+                        ),
+                    ) { Text("移除所选") }
+                }
             }
         }
     }

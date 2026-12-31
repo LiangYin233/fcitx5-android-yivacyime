@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <locale>
 #include <sstream>
 #include <string_view>
@@ -26,6 +27,122 @@
 #endif
 
 namespace yivacy {
+
+namespace {
+
+constexpr bool isAsciiAlnum(uint32_t ch) noexcept {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
+}
+
+constexpr bool acceptsCodeChar(uint32_t ch, bool composing, bool extension) noexcept {
+    if (ch >= 'a' && ch <= 'z') {
+        return true;
+    }
+    if ((ch >= 'A' && ch <= 'Z') || ch == '\'') {
+        return composing;
+    }
+    if ((ch >= '0' && ch <= '9') || ch == '.' || ch == '-') {
+        return extension;
+    }
+    return false;
+}
+
+constexpr bool allowsPunctuationChar(uint32_t ch, bool extension) noexcept {
+    return !extension && ch > 0x20 && ch < 0x7F && !isAsciiAlnum(ch);
+}
+
+int64_t selectedCandidateArg(const CandidatePage &page) noexcept {
+    if (page.current && page.ids && page.selected < page.count) {
+        return static_cast<int64_t>(page.ids[page.selected]);
+    }
+    return -1;
+}
+
+} // namespace
+
+KeyRouteResult routeLogicalKey(YivacySession *session,
+                               LogicalKeyEvent key,
+                               bool composing,
+                               bool extension,
+                               const CandidatePage &page,
+                               uint32_t mode) {
+    auto applyOp = [&](YivacySessionOp op) -> KeyRouteResult {
+        return {ffi::apply(session, op, mode), true, false};
+    };
+
+    switch (key.kind) {
+    case LogicalKeyKind::Backspace:
+        return composing ? applyOp({YIVACY_SESSION_OP_EDIT_BACKSPACE, 0, 0, nullptr})
+                         : KeyRouteResult{};
+    case LogicalKeyKind::Delete:
+        return composing ? applyOp({YIVACY_SESSION_OP_EDIT_DELETE, 0, 0, nullptr})
+                         : KeyRouteResult{};
+    case LogicalKeyKind::Left:
+        return composing ? applyOp({YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, 0, -1, nullptr})
+                         : KeyRouteResult{};
+    case LogicalKeyKind::Right:
+        return composing ? applyOp({YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, 0, 1, nullptr})
+                         : KeyRouteResult{};
+    case LogicalKeyKind::Home:
+        return composing
+                   ? applyOp({YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, 0,
+                              std::numeric_limits<int32_t>::min(), nullptr})
+                   : KeyRouteResult{};
+    case LogicalKeyKind::End:
+        return composing
+                   ? applyOp({YIVACY_SESSION_OP_EDIT_MOVE_CURSOR, 0,
+                              std::numeric_limits<int32_t>::max(), nullptr})
+                   : KeyRouteResult{};
+    case LogicalKeyKind::Escape:
+        return composing ? applyOp({YIVACY_SESSION_OP_CANCEL, 0, 0, nullptr}) : KeyRouteResult{};
+    case LogicalKeyKind::Enter:
+        return composing ? applyOp({YIVACY_SESSION_OP_COMMIT_PREEDIT, 0, 0, nullptr})
+                         : KeyRouteResult{};
+    case LogicalKeyKind::Character:
+        break;
+    }
+
+    const uint32_t ch = key.unicode;
+    if (ch == 0) {
+        return {};
+    }
+    if (ch == ' ') {
+        if (!composing) {
+            return {};
+        }
+        return applyOp({YIVACY_SESSION_OP_COMMIT_WITH_SUFFIX, 0, selectedCandidateArg(page), ""});
+    }
+    if (acceptsCodeChar(ch, composing, extension)) {
+        const uint32_t normalized = (ch >= 'A' && ch <= 'Z') ? (ch - 'A' + 'a') : ch;
+        return applyOp({YIVACY_SESSION_OP_EDIT_CHAR, 0, static_cast<int64_t>(normalized), nullptr});
+    }
+    if (composing && ch >= '0' && ch <= '9') {
+        const size_t offset = (ch == '0') ? 9 : static_cast<size_t>(ch - '1');
+        if (offset < page.page_size) {
+            if (page.current) {
+                if (page.ids && offset < page.count) {
+                    return applyOp({YIVACY_SESSION_OP_SELECT_CANDIDATE, 0,
+                                    static_cast<int64_t>(page.ids[offset]), nullptr});
+                }
+            } else {
+                auto refreshed = ffi::apply(
+                    session, {YIVACY_SESSION_OP_REFRESH_CANDIDATES, 0, 0, nullptr},
+                    YIVACY_QUERY_SYNC);
+                if (refreshed.status != YIVACY_OK) {
+                    return {std::move(refreshed), true, false};
+                }
+                const auto *view =
+                    refreshed.snapshot ? yivacy_snapshot_view(refreshed.snapshot.get()) : nullptr;
+                if (view && offset < view->candidate_count) {
+                    return applyOp({YIVACY_SESSION_OP_SELECT_CANDIDATE, 0,
+                                    static_cast<int64_t>(view->candidates[offset].id), nullptr});
+                }
+            }
+        }
+        return applyOp({YIVACY_SESSION_OP_EDIT_CHAR, 0, static_cast<int64_t>(ch), nullptr});
+    }
+    return {{YIVACY_OK, {}}, false, allowsPunctuationChar(ch, extension)};
+}
 
 void breakContext(YivacySession *session) {
     (void)ffi::apply(session, {YIVACY_SESSION_OP_BREAK_CONTEXT, 0, 0, nullptr});

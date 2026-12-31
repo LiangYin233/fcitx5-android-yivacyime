@@ -1043,7 +1043,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict-compiler"
-version = "0.21.1"
+version = "0.21.2"
 dependencies = [
  "memmap2",
  "mimalloc",
@@ -1063,7 +1063,6 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
- "yivacy-rules",
  "yivacy-types",
 ]
 
@@ -1071,15 +1070,7 @@ dependencies = [
 name = "yivacy-pinyin"
 version = "0.0.0"
 dependencies = [
- "yivacy-rules",
  "yivacy-types",
-]
-
-[[package]]
-name = "yivacy-rules"
-version = "0.0.0"
-dependencies = [
- "serde",
 ]
 
 [[package]]
@@ -1087,7 +1078,6 @@ name = "yivacy-types"
 version = "0.0.0"
 dependencies = [
  "serde",
- "yivacy-rules",
 ]
 
 [[package]]
@@ -1098,7 +1088,6 @@ dependencies = [
  "serde",
  "serde_json",
  "yivacy-pinyin",
- "yivacy-rules",
  "yivacy-types",
 ]
 

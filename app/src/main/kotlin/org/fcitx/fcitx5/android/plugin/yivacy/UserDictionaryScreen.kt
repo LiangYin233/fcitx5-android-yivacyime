@@ -322,7 +322,7 @@ private fun DictionarySearch(query: String, isContext: Boolean, onChange: (Strin
     TextField(
         value = query,
         onValueChange = onChange,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp),
         singleLine = true,
         shape = CircleShape,
         placeholder = { Text(if (isContext) "搜索前词或后词" else "搜索词条或拼音") },
