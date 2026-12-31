@@ -15,7 +15,6 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
@@ -70,16 +69,16 @@ val engineVersion: String = run {
 
 android {
     namespace = "org.fcitx.fcitx5.android.plugin.yivacy"
-    compileSdk = 36
-    buildToolsVersion = "36.1.0"
+    compileSdk = 37
+    buildToolsVersion = "37.0.0"
     ndkVersion = providers.gradleProperty("yivacy.ndkVersion").orElse("27.0.12077973").get()
 
     defaultConfig {
         applicationId = "org.fcitx.fcitx5.android.plugin.yivacy"
         minSdk = if (enableReranker) 24 else 23
         targetSdk = 36
-        versionCode = 52
-        versionName = "0.21.3"
+        versionCode = 53
+        versionName = "0.22.0"
         buildConfigField("String", "ENGINE_VERSION", "\"$engineVersion\"")
 
         @Suppress("UnstableApiUsage")
@@ -193,8 +192,8 @@ kotlin {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
-    implementation("androidx.activity:activity-compose:1.10.1")
-    implementation(platform("androidx.compose:compose-bom:2025.05.01"))
+    implementation("androidx.activity:activity-compose:1.12.4")
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")

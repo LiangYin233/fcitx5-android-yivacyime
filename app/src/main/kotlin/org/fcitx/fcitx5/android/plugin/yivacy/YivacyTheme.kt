@@ -2,7 +2,9 @@ package org.fcitx.fcitx5.android.plugin.yivacy
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -14,43 +16,68 @@ import androidx.compose.ui.platform.LocalContext
 private val lightColors = lightColorScheme(
     primary = Color(0xFF256845),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFD8F5E3),
-    onPrimaryContainer = Color(0xFF092C1B),
+    primaryContainer = Color(0xFFD0F0DC),
+    onPrimaryContainer = Color(0xFF072817),
     secondary = Color(0xFF4D6354),
-    secondaryContainer = Color(0xFFE1EFE5),
-    onSecondaryContainer = Color(0xFF20382A),
-    background = Color(0xFFF7FAF8),
-    surface = Color(0xFFF7FAF8),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFD9EAE0),
+    onSecondaryContainer = Color(0xFF13261B),
+    tertiary = Color(0xFF396473),
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFCCE8F3),
+    onTertiaryContainer = Color(0xFF001F29),
+    error = Color(0xFFBA1A1A),
+    onError = Color.White,
+    errorContainer = Color(0xFFFFDAD6),
+    onErrorContainer = Color(0xFF410002),
+    background = Color(0xFFEDF3EF),
+    onBackground = Color(0xFF181D1A),
+    surface = Color(0xFFEDF3EF),
+    onSurface = Color(0xFF181D1A),
+    surfaceVariant = Color(0xFFDCE5DD),
+    onSurfaceVariant = Color(0xFF434E46),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF4F8F5),
     surfaceContainer = Color(0xFFEDF3EF),
-    onSurface = Color(0xFF191D1A),
-    surfaceContainerLow = Color(0xFFFFFFFF),
-    surfaceContainerHigh = Color(0xFFEDF3EF),
-    surfaceVariant = Color(0xFFDDE5DC),
-    onSurfaceVariant = Color(0xFF526158),
-    outline = Color(0xFF727A73),
-    outlineVariant = Color(0xFFDCE5DE),
+    surfaceContainerHigh = Color(0xFFE4ECE7),
+    surfaceContainerHighest = Color(0xFFDCE5DF),
+    outline = Color(0xFF6F7A72),
+    outlineVariant = Color(0xFFCFD9D2),
 )
 
 private val darkColors = darkColorScheme(
-    primary = Color(0xFF91D5AA),
-    onPrimary = Color(0xFF003821),
-    primaryContainer = Color(0xFF183D2B),
-    onPrimaryContainer = Color(0xFFB7F1CC),
-    secondary = Color(0xFFB9C8BE),
-    secondaryContainer = Color(0xFF293F33),
-    onSecondaryContainer = Color(0xFFDAEDE0),
-    background = Color(0xFF101412),
-    surface = Color(0xFF101412),
-    surfaceContainer = Color(0xFF232B26),
-    onSurface = Color(0xFFE0E5DE),
-    surfaceContainerLow = Color(0xFF191E1B),
-    surfaceContainerHigh = Color(0xFF232B26),
-    surfaceVariant = Color(0xFF414943),
-    onSurfaceVariant = Color(0xFFC1CAC0),
-    outline = Color(0xFF8B948B),
-    outlineVariant = Color(0xFF414943),
+    primary = Color(0xFF8FD4A9),
+    onPrimary = Color(0xFF003920),
+    primaryContainer = Color(0xFF16422C),
+    onPrimaryContainer = Color(0xFFB5F0CB),
+    secondary = Color(0xFFB5CBBF),
+    onSecondary = Color(0xFF21352A),
+    secondaryContainer = Color(0xFF2C4236),
+    onSecondaryContainer = Color(0xFFD4EADF),
+    tertiary = Color(0xFFA0CEE0),
+    onTertiary = Color(0xFF003544),
+    tertiaryContainer = Color(0xFF1F4C5B),
+    onTertiaryContainer = Color(0xFFBCEAFD),
+    error = Color(0xFFFFB4AB),
+    onError = Color(0xFF690005),
+    errorContainer = Color(0xFF93000A),
+    onErrorContainer = Color(0xFFFFDAD6),
+    background = Color(0xFF131815),
+    onBackground = Color(0xFFDEE4DF),
+    surface = Color(0xFF131815),
+    onSurface = Color(0xFFDEE4DF),
+    surfaceVariant = Color(0xFF3F4942),
+    onSurfaceVariant = Color(0xFFBEC9C0),
+    surfaceContainerLowest = Color(0xFF0D110F),
+    surfaceContainerLow = Color(0xFF181D1A),
+    surfaceContainer = Color(0xFF1C221E),
+    surfaceContainerHigh = Color(0xFF252D28),
+    surfaceContainerHighest = Color(0xFF303833),
+    outline = Color(0xFF89938B),
+    outlineVariant = Color(0xFF3F4942),
 )
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun YivacyTheme(content: @Composable () -> Unit) {
     val dark = isSystemInDarkTheme()
@@ -60,5 +87,9 @@ internal fun YivacyTheme(content: @Composable () -> Unit) {
     } else {
         if (dark) darkColors else lightColors
     }
-    MaterialTheme(colorScheme = colors, content = content)
+    MaterialExpressiveTheme(
+        colorScheme = colors,
+        motionScheme = MotionScheme.expressive(),
+        content = content,
+    )
 }

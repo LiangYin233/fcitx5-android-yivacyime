@@ -8,17 +8,22 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ContainedLoadingIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -32,7 +37,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -44,6 +48,7 @@ internal data class Confirmation(
     val onConfirm: () -> Unit,
 )
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun LibraryDialogs(
     model: LibraryViewModel,
@@ -66,10 +71,20 @@ internal fun LibraryDialogs(
             onDismissRequest = {},
             properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
         ) {
-            Surface(shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp) {
+            Surface(
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 6.dp,
+            ) {
                 Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text(progress, style = MaterialTheme.typography.titleMedium)
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        ContainedLoadingIndicator(Modifier.size(40.dp))
+                        Text(progress, style = MaterialTheme.typography.titleMediumEmphasized)
+                    }
+                    LinearWavyProgressIndicator(Modifier.fillMaxWidth())
                 }
             }
         }
@@ -94,39 +109,56 @@ internal fun LibraryDialogs(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ClearUserScopeDialog(
     onDismiss: () -> Unit,
     onSelect: (UserDictionaryClearScope) -> Unit,
 ) {
     var selection by rememberSaveable { mutableStateOf<UserDictionaryClearScope?>(null) }
+    val scopes = UserDictionaryClearScope.entries
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("清空用户数据") },
+        title = { Text("清空用户数据", style = MaterialTheme.typography.headlineSmallEmphasized) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
-                Text("请选择要清空的范围，此操作无法撤销。", style = MaterialTheme.typography.bodyMedium)
-                UserDictionaryClearScope.entries.forEach { scope ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
-                            selected = selection == scope,
-                            role = Role.RadioButton,
-                            onClick = { selection = scope },
+            Column(
+                Modifier.verticalScroll(rememberScrollState()).selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
+            ) {
+                Text(
+                    "请选择要清空的范围，此操作无法撤销。",
+                    modifier = Modifier.padding(bottom = 8.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                scopes.forEachIndexed { index, scope ->
+                    val selected = selection == scope
+                    SegmentedListItem(
+                        selected = selected,
+                        onClick = { selection = scope },
+                        shapes = ListItemDefaults.segmentedShapes(index = index, count = scopes.size),
+                        colors = ListItemDefaults.segmentedColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
                         ),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        leadingContent = {
+                            RadioButton(selected = selected, onClick = null)
+                        },
                     ) {
-                        RadioButton(selected = selection == scope, onClick = null)
-                        Text(scope.label)
+                        Text(scope.label, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
         },
         confirmButton = {
-            TextButton(
+            Button(
                 onClick = { selection?.let(onSelect) },
                 enabled = selection != null,
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                shapes = ButtonDefaults.shapes(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
             ) { Text("确认清空") }
         },
         dismissButton = {
@@ -135,6 +167,7 @@ private fun ClearUserScopeDialog(
     )
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun NoticeDialog(
     snackbarHostState: SnackbarHostState,
@@ -153,7 +186,7 @@ private fun NoticeDialog(
         }
         is Notice.SyncFailed -> AlertDialog(
             onDismissRequest = onDismiss,
-            title = { Text("同步到 Fcitx5 失败") },
+            title = { Text("同步到 Fcitx5 失败", style = MaterialTheme.typography.headlineSmallEmphasized) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     ErrorDetails(notice.message, notice.detail)
@@ -161,7 +194,7 @@ private fun NoticeDialog(
                 }
             },
             confirmButton = {
-                TextButton(onClick = model::retrySync) { Text("重试同步") }
+                Button(onClick = model::retrySync, shapes = ButtonDefaults.shapes()) { Text("重试同步") }
             },
             dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
         )
@@ -172,13 +205,15 @@ private fun NoticeDialog(
         }
         is Notice.Error -> AlertDialog(
             onDismissRequest = onDismiss,
-            title = { Text(notice.title) },
+            title = { Text(notice.title, style = MaterialTheme.typography.headlineSmallEmphasized) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     ErrorDetails(notice.summary, notice.detail)
                 }
             },
-            confirmButton = { TextButton(onClick = onDismiss) { Text("确定") } },
+            confirmButton = {
+                FilledTonalButton(onClick = onDismiss, shapes = ButtonDefaults.shapes()) { Text("确定") }
+            },
             dismissButton = {
                 TextButton(onClick = {
                     context.getSystemService(ClipboardManager::class.java)
@@ -228,6 +263,7 @@ private fun ErrorDetails(summary: String?, detail: String) {
     if (expanded) Text(detail, style = MaterialTheme.typography.bodySmall)
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun MessageDialog(
     title: String,
@@ -239,9 +275,11 @@ private fun MessageDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        title = { Text(title, style = MaterialTheme.typography.headlineSmallEmphasized) },
         text = { Text(message, Modifier.verticalScroll(rememberScrollState())) },
-        confirmButton = { TextButton(onClick = onConfirm) { Text(confirmLabel) } },
+        confirmButton = {
+            FilledTonalButton(onClick = onConfirm, shapes = ButtonDefaults.shapes()) { Text(confirmLabel) }
+        },
         dismissButton = cancelLabel?.let { label ->
             { TextButton(onClick = onDismiss) { Text(label) } }
         },
