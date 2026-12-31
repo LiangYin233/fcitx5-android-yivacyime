@@ -369,7 +369,13 @@ int testCorePinyinAndPartialSelection(const std::string &dictPath) {
     snap = std::move(afterBreak.snapshot);
     REQUIRE(std::string(yivacy_snapshot_view(snap.get())->preedit) == "nihao");
     REQUIRE(!yivacy_snapshot_view(snap.get())->candidates_current);
-    REQUIRE(ffi::apply(session.get(), {YIVACY_SESSION_OP_COMMIT}).status != YIVACY_OK);
+    // Upstream unified implicit commits: COMMIT refreshes stale candidates and commits.
+    auto staleCommit = ffi::apply(session.get(), {YIVACY_SESSION_OP_COMMIT});
+    REQUIRE(staleCommit.status == YIVACY_OK && staleCommit.snapshot && !staleCommit.query);
+    REQUIRE(yivacy_snapshot_view(staleCommit.snapshot.get())->committed.has_commit);
+    REQUIRE(std::string(yivacy_snapshot_view(staleCommit.snapshot.get())->committed.text) == "你好");
+
+    REQUIRE(insertText(session.get(), "nihao") == YIVACY_OK);
     snap = refreshSync(session.get());
     REQUIRE(snap && yivacy_snapshot_view(snap.get())->candidates_current);
     REQUIRE(ffi::apply(session.get(), {YIVACY_SESSION_OP_COMMIT_CURRENT}).status == YIVACY_OK);
