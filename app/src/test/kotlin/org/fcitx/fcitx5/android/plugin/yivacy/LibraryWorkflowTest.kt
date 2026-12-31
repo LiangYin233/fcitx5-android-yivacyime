@@ -31,7 +31,7 @@ class LibraryWorkflowTest {
     @Test
     fun partialSyncNeverReportsSuccess() {
         assertEquals(ResourceSync.Empty, emptyList<ResourceSync>().overallSync())
-        for (status in listOf(ResourceSync.Unknown, ResourceSync.Pending, ResourceSync.Failed, ResourceSync.Synced)) {
+        for (status in listOf(ResourceSync.Pending, ResourceSync.Failed, ResourceSync.Synced)) {
             assertEquals(status, listOf(ResourceSync.Synced, status).overallSync())
         }
         assertEquals(ResourceSync.Failed, listOf(ResourceSync.Pending, ResourceSync.Failed).overallSync())

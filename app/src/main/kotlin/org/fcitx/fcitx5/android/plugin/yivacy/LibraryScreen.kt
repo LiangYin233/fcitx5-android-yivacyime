@@ -17,6 +17,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,17 +45,15 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LibraryScreen(
-    loadFailed: Boolean,
+    model: LibraryViewModel,
+    host: HostActions,
     snackbarHostState: SnackbarHostState,
-    onRefresh: () -> Unit,
-    dictionaries: @Composable (Boolean) -> Unit,
-    userDictionary: @Composable () -> Unit,
-    more: @Composable (goToUserDictionary: () -> Unit) -> Unit,
 ) {
     val tabs = listOf("词库管理", "用户词典", "更多")
     val pagerState = rememberPagerState(pageCount = { tabs.size })
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
+    val onRefresh = { model.refresh(showToastOnDone = true) }
 
     LaunchedEffect(pagerState.settledPage) {
         if (pagerState.settledPage != 1) focusManager.clearFocus()
@@ -90,11 +89,11 @@ internal fun LibraryScreen(
             }
         },
     ) { insets ->
-        if (loadFailed) {
+        if (model.loadFailed) {
             Box(Modifier.fillMaxSize().padding(insets), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("未能读取词库与模型状态")
-                    androidx.compose.material3.Button(onClick = onRefresh) { Text("重新加载") }
+                    Button(onClick = onRefresh) { Text("重新加载") }
                 }
             }
             return@Scaffold
@@ -106,9 +105,11 @@ internal fun LibraryScreen(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 Box(Modifier.widthIn(max = 640.dp).fillMaxSize()) {
                     when (page) {
-                        0 -> dictionaries(pagerState.settledPage == 0)
-                        1 -> userDictionary()
-                        else -> more { scope.launch { pagerState.animateScrollToPage(1) } }
+                        0 -> DictionaryManagementScreen(model, host, active = pagerState.settledPage == 0)
+                        1 -> UserDictionaryScreen(model, host)
+                        else -> MoreScreen(model, host) {
+                            scope.launch { pagerState.animateScrollToPage(1) }
+                        }
                     }
                 }
             }

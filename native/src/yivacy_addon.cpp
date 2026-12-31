@@ -657,8 +657,6 @@ void YivacyAddon::openEngineFromConfig(EngineConfigSnapshot snapshot) {
         FCITX_WARN() << "yivacy/dictionary.bin not found in PkgData; opening empty dictionary";
     }
     spec.octagram_path = snapshot.octagramSig.path;
-    spec.emoji_overrides_path = locateYivacyData("yivacy/emoji.json").string();
-    spec.symbol_overrides_path = locateYivacyData("yivacy/symbol.json").string();
 
 #if YIVACY_ENABLE_RERANKER
     spec.reranker_dir = resolveRerankerDir();
@@ -1263,18 +1261,15 @@ void YivacyAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/,
         return;
     }
 
-    const auto quote = quoteKind(key.sym());
-    const char *text = quote == QuoteKind::None
-        ? chinesePunctuation(key.sym(), key.states().test(fcitx::KeyState::Shift))
-        : quotePunctuation(quote, state->takeQuoteClosing(quote == QuoteKind::Single));
+    const uint32_t sym = key.sym();
+    const char *text = isQuoteKey(sym)
+        ? quotePunctuation(sym, state->takeQuoteClosing(sym == '\''))
+        : chinesePunctuation(sym, key.states().test(fcitx::KeyState::Shift));
     if (state->isComposing()) {
         if (text) {
-            const int64_t selectedId =
-                (page.current && page.selected < page.count)
-                    ? static_cast<int64_t>(page.ids[page.selected])
-                    : -1;
             applyUpdate(state, ffi::apply(state->session(),
-                                          {YIVACY_SESSION_OP_COMMIT_WITH_SUFFIX, 0, selectedId, text}));
+                                          {YIVACY_SESSION_OP_COMMIT_WITH_SUFFIX, 0,
+                                           selectedCandidateArg(page), text}));
             keyEvent.filterAndAccept();
         } else {
             applyUpdate(state, ffi::apply(state->session(),

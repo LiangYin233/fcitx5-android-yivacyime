@@ -15,6 +15,7 @@ import android.os.Messenger
 import android.os.RemoteException
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
+import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 
@@ -47,10 +48,12 @@ internal class DictionaryCompileService : Service() {
         val payload = Bundle()
         try {
             val input = request.data
-            val result = YivacyDictCompiler.compileDirectory(
-                checkNotNull(input.getString(KEY_SOURCE)),
-                checkNotNull(input.getString(KEY_IMAGE)),
-                checkNotNull(input.getString(KEY_MANIFEST)),
+            val result = YivacyDictCompiler.exec(
+                JSONObject()
+                    .put("op", "compile_directory")
+                    .put("src_dir", checkNotNull(input.getString(KEY_SOURCE)))
+                    .put("out_bin", checkNotNull(input.getString(KEY_IMAGE)))
+                    .put("out_manifest", checkNotNull(input.getString(KEY_MANIFEST))),
             ) ?: throw IOException("词库编译未返回结果")
             payload.putString(KEY_RESULT, result)
         } catch (error: Exception) {

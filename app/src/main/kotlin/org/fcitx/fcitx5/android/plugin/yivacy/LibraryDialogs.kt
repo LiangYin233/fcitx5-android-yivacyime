@@ -3,17 +3,16 @@ package org.fcitx.fcitx5.android.plugin.yivacy
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Build
-import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -47,20 +46,21 @@ internal data class Confirmation(
 
 @Composable
 internal fun LibraryDialogs(
+    model: LibraryViewModel,
+    host: HostActions,
     snackbarHostState: SnackbarHostState,
-    progress: String?,
     confirmation: Confirmation?,
     onDismissConfirmation: () -> Unit,
     clearUserScopeDialog: Boolean,
     onDismissClearUserScope: () -> Unit,
-    onConfirmClearUserScope: (UserDictionaryClearScope) -> Unit,
-    notice: Notice?,
-    onDismissNotice: () -> Unit,
-    onAuthorize: () -> Unit,
-    onRetryTree: () -> Unit,
-    onRetrySync: ((() -> Notice)?) -> Unit,
-    onReplace: (List<Uri>) -> Unit,
+    showGuide: Boolean,
+    onDismissGuide: () -> Unit,
 ) {
+    if (showGuide) {
+        ResourceGuideSheet(onOpenUrl = host.openUrl, onDismiss = onDismissGuide)
+    }
+    val progress = model.progress
+    val notice = model.notice
     if (progress != null) {
         Dialog(
             onDismissRequest = {},
@@ -78,7 +78,7 @@ internal fun LibraryDialogs(
             onDismiss = onDismissClearUserScope,
             onSelect = { scope ->
                 onDismissClearUserScope()
-                onConfirmClearUserScope(scope)
+                model.clearUserDictionary(scope)
             },
         )
     } else if (confirmation != null) {
@@ -90,7 +90,7 @@ internal fun LibraryDialogs(
             confirmation.onConfirm()
         }
     } else if (notice != null) {
-        NoticeDialog(snackbarHostState, notice, onDismissNotice, onAuthorize, onRetryTree, onRetrySync, onReplace)
+        NoticeDialog(snackbarHostState, notice, model, host)
     }
 }
 
@@ -105,10 +105,7 @@ private fun ClearUserScopeDialog(
         title = { Text("清空用户数据") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
-                Text(
-                    "请选择要清空的范围，此操作无法撤销。",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                Text("请选择要清空的范围，此操作无法撤销。", style = MaterialTheme.typography.bodyMedium)
                 UserDictionaryClearScope.entries.forEach { scope ->
                     Row(
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
@@ -129,9 +126,7 @@ private fun ClearUserScopeDialog(
             TextButton(
                 onClick = { selection?.let(onSelect) },
                 enabled = selection != null,
-                colors = ButtonDefaults.textButtonColors(
-                    contentColor = MaterialTheme.colorScheme.error,
-                ),
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
             ) { Text("确认清空") }
         },
         dismissButton = {
@@ -144,19 +139,17 @@ private fun ClearUserScopeDialog(
 private fun NoticeDialog(
     snackbarHostState: SnackbarHostState,
     notice: Notice,
-    onDismiss: () -> Unit,
-    onAuthorize: () -> Unit,
-    onRetryTree: () -> Unit,
-    onRetrySync: ((() -> Notice)?) -> Unit,
-    onReplace: (List<Uri>) -> Unit,
+    model: LibraryViewModel,
+    host: HostActions,
 ) {
     val context = LocalContext.current
+    val onDismiss = model::dismissNotice
     when (notice) {
         is Notice.Replace -> MessageDialog(
             "替换当前词库？", notice.message, onDismiss, "确认替换", "取消",
         ) {
             onDismiss()
-            onReplace(notice.uris)
+            model.importDictionaries(notice.uris, confirmed = true)
         }
         is Notice.SyncFailed -> AlertDialog(
             onDismissRequest = onDismiss,
@@ -164,11 +157,11 @@ private fun NoticeDialog(
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     ErrorDetails(notice.message, notice.detail)
-                    TextButton(onClick = { onDismiss(); onAuthorize() }) { Text("重新授权数据目录") }
+                    TextButton(onClick = { onDismiss(); host.authorize() }) { Text("重新授权数据目录") }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { onDismiss(); onRetrySync(notice.retry) }) { Text("重试同步") }
+                TextButton(onClick = model::retrySync) { Text("重试同步") }
             },
             dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
         )
@@ -203,7 +196,7 @@ private fun NoticeDialog(
             onDismiss, "立即授权同步", "稍后",
         ) {
             onDismiss()
-            onAuthorize()
+            host.authorize()
         }
         is Notice.Exported -> MessageDialog(
             "导出成功",
@@ -216,7 +209,7 @@ private fun NoticeDialog(
             onDismiss, "重新选择", "取消",
         ) {
             onDismiss()
-            onRetryTree()
+            host.launchTreePicker()
         }
     }
 }

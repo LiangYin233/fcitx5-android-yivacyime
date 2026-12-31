@@ -21,6 +21,22 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 
+internal class HostActions(
+    val pickDictionaries: () -> Unit,
+    val pickOctagram: () -> Unit,
+    val exportDictionary: () -> Unit,
+    val exportOctagram: () -> Unit,
+    val exportUserData: () -> Unit,
+    val importUserData: () -> Unit,
+    val authorize: () -> Unit,
+    val launchTreePicker: () -> Unit,
+    val openFcitx: () -> Unit,
+    val openUrl: (String) -> Unit,
+    val confirm: (Confirmation) -> Unit,
+    val openClearUserScope: () -> Unit,
+    val openResourceGuide: () -> Unit,
+)
+
 class MainActivity : ComponentActivity() {
     private val model: LibraryViewModel by viewModels {
         viewModelFactory { initializer { LibraryViewModel(application) } }
@@ -100,147 +116,35 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        val library = model.library
-        fun refresh() = model.refresh(showToastOnDone = true)
+        val host = remember {
+            HostActions(
+                pickDictionaries = { handleFailure("无法打开词库选择器") { pickDictionaries.launch(arrayOf("*/*")) } },
+                pickOctagram = { handleFailure("无法打开模型选择器") { pickOctagram.launch(arrayOf("*/*")) } },
+                exportDictionary = { handleFailure("无法打开文件保存选择器") { exportDictionary.launch(DICTIONARY_NAME) } },
+                exportOctagram = { handleFailure("无法打开文件保存选择器") { exportOctagram.launch(OCTAGRAM_NAME) } },
+                exportUserData = { handleFailure("无法打开文件保存选择器") { exportUserData.launch("yivacy-user-data.json") } },
+                importUserData = { handleFailure("无法打开备份文件选择器") { pickUserData.launch(arrayOf("*/*")) } },
+                authorize = ::showAuthorizationGuide,
+                launchTreePicker = ::launchTreePicker,
+                openFcitx = ::openFcitx,
+                openUrl = ::openUrl,
+                confirm = { confirmation = it },
+                openClearUserScope = { clearUserScopeDialog = true },
+                openResourceGuide = { showGuide = true },
+            )
+        }
 
-        fun exportBackup() = handleFailure("无法打开文件保存选择器") {
-            exportUserData.launch("yivacy-user-data.json")
-        }
-        fun mergeBackup() = handleFailure("无法打开备份文件选择器") {
-            pickUserData.launch(arrayOf("*/*"))
-        }
-
-        LibraryScreen(
-            loadFailed = model.loadFailed,
-            snackbarHostState = snackbarHostState,
-            onRefresh = ::refresh,
-            dictionaries = { active ->
-                DictionaryManagementScreen(
-                    active = active,
-                    onSync = { model.retrySync() },
-                    onAuthorize = ::showAuthorizationGuide,
-                    onOpenFcitx = ::openFcitx,
-                    onShowGuide = { showGuide = true },
-                    library = library,
-                    onImport = {
-                        handleFailure("无法打开词库选择器") { pickDictionaries.launch(arrayOf("*/*")) }
-                    },
-                    onRebuild = {
-                        confirmation = Confirmation(
-                            "重新生成词库", "将合并当前全部 .dict.yaml 文件并重新编译为 dictionary.bin。",
-                            "重新生成", model::rebuild,
-                        )
-                    },
-                    onExport = {
-                        handleFailure("无法打开文件保存选择器") { exportDictionary.launch(DICTIONARY_NAME) }
-                    },
-                    onClear = {
-                        confirmation = Confirmation(
-                            "清空预编译词库", "确定删除已导入的预编译词库和 Fcitx5 中的 dictionary.bin 吗？",
-                            "清空", model::clearCompiledDictionary,
-                        )
-                    },
-                    onRemove = { names ->
-                        val message = buildString {
-                            appendLine("确定从插件中移除以下 ${names.size} 个词库文件吗？")
-                            if (names.size == library?.dictionaries?.size) appendLine("移除后主词库将为空。")
-                            appendLine("将重新生成词库缓存并同步到 Fcitx5，不影响用户词典和动态调频。")
-                            appendLine()
-                            append(names.joinToString("\n"))
-                        }
-                        confirmation = Confirmation(
-                            "移除词库文件", message, "移除",
-                            { model.removeDictionaries(names) },
-                        )
-                    },
-                    onImportModel = {
-                        handleFailure("无法打开模型选择器") { pickOctagram.launch(arrayOf("*/*")) }
-                    },
-                    onExportModel = {
-                        handleFailure("无法打开文件保存选择器") { exportOctagram.launch(OCTAGRAM_NAME) }
-                    },
-                    onRemoveModel = {
-                        confirmation = Confirmation(
-                            "移除 Octagram 模型", "确定删除已导入的 .gram 搭配模型吗？",
-                            "移除", model::removeOctagram,
-                        )
-                    },
-                )
-            },
-            userDictionary = {
-                UserDictionaryScreen(
-                    library = library,
-                    onAuthorize = ::showAuthorizationGuide,
-                    readingPage = model.readingPage,
-                    pageFailed = model.pageFailed,
-                    onRetry = ::refresh,
-                    onExportUserData = ::exportBackup,
-                    onImportUserData = ::mergeBackup,
-                    onClearUserDictionary = { clearUserScopeDialog = true },
-                    query = model.userDictQuery,
-                    onChangeQuery = model::updateUserDictionary,
-                    onDeleteBigram = { entry ->
-                        confirmation = Confirmation(
-                            "删除上下文搭配",
-                            "确定删除「${entry.previousWord} → ${entry.nextWord}」吗？",
-                            "删除",
-                        ) { model.deleteBigram(entry) }
-                    },
-                    onDeleteUserEntry = { layer, entry ->
-                        confirmation = Confirmation(
-                            "删除用户词条",
-                            "确定从${layer.title}中删除「${entry.text}」（${entry.code}）吗？",
-                            "删除",
-                        ) { model.deleteUserEntry(layer, entry.code, entry.text) }
-                    },
-                    onDeleteUserOverride = { entry ->
-                        confirmation = Confirmation(
-                            "取消${entry.kind.label}",
-                            "确定取消「${entry.text}」（${entry.code}）的${entry.kind.label}吗？",
-                            "确认取消",
-                        ) { model.deleteUserOverride(entry) }
-                    },
-                    onClearUserOverrides = {
-                        confirmation = Confirmation(
-                            "清空候选屏蔽与置顶",
-                            "确定清空全部候选屏蔽与置顶记录吗？此操作无法撤销。",
-                            "清空",
-                            model::clearUserOverrides,
-                        )
-                    },
-                )
-            },
-            more = { goToUserDictionary ->
-                MoreScreen(
-                    onSync = { model.retrySync() },
-                    onExport = ::exportBackup,
-                    onMerge = ::mergeBackup,
-                    onClear = { clearUserScopeDialog = true },
-                    library = library,
-                    onAuthorize = ::showAuthorizationGuide,
-                    onOpenFcitx = ::openFcitx,
-                    onOpenUrl = ::openUrl,
-                    onGoToUserDict = goToUserDictionary,
-                )
-            },
-        )
-        if (showGuide) {
-            ResourceGuideSheet(onOpenUrl = ::openUrl, onDismiss = { showGuide = false })
-        }
+        LibraryScreen(model = model, host = host, snackbarHostState = snackbarHostState)
         LibraryDialogs(
+            model = model,
+            host = host,
             snackbarHostState = snackbarHostState,
-            progress = model.progress,
             confirmation = confirmation,
             onDismissConfirmation = { confirmation = null },
             clearUserScopeDialog = clearUserScopeDialog,
             onDismissClearUserScope = { clearUserScopeDialog = false },
-            onConfirmClearUserScope = { scope -> model.clearUserDictionary(scope) },
-            notice = model.notice,
-            onDismissNotice = model::dismissNotice,
-            onAuthorize = ::showAuthorizationGuide,
-            onRetryTree = ::launchTreePicker,
-            onRetrySync = model::retrySync,
-            onReplace = { model.importDictionaries(it, confirmed = true) },
+            showGuide = showGuide,
+            onDismissGuide = { showGuide = false },
         )
     }
 

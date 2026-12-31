@@ -51,13 +51,6 @@ constexpr bool allowsPunctuationChar(uint32_t ch, bool extension) noexcept {
     return !extension && ch > 0x20 && ch < 0x7F && !isAsciiAlnum(ch);
 }
 
-int64_t selectedCandidateArg(const CandidatePage &page) noexcept {
-    if (page.current && page.ids && page.selected < page.count) {
-        return static_cast<int64_t>(page.ids[page.selected]);
-    }
-    return -1;
-}
-
 } // namespace
 
 KeyRouteResult routeLogicalKey(YivacySession *session,
@@ -558,11 +551,6 @@ extern "C" bool yivacySystemClock(void * /*user_data*/, YivacyLocalDateTime *out
 }
 
 static std::string serializeConfigJson(const RuntimeParameters &params) {
-    const uint8_t maxEdits = std::min<uint8_t>(params.max_correction_edits, 2);
-    const uint8_t minChars = std::clamp<uint8_t>(params.reranker_min_chars, 2, 32);
-    const uint8_t minCodeLen = std::min<uint8_t>(params.reranker_min_code_len, 64);
-    const uint8_t maxCandidates = std::clamp<uint8_t>(params.reranker_max_candidates, 2, 50);
-
     std::ostringstream oss;
     oss.imbue(std::locale::classic());
     oss << std::boolalpha;
@@ -573,7 +561,6 @@ static std::string serializeConfigJson(const RuntimeParameters &params) {
     oss << "\"symbol_enabled\":" << params.symbol_enabled << ",";
     oss << "\"opencc_profile\":\"" << profiles[params.opencc_profile] << "\"},";
     oss << "\"pinyin\":{";
-    oss << "\"max_correction_edits\":" << static_cast<unsigned>(maxEdits) << ",";
     oss << "\"abbreviations\":[";
     if (params.abbrev_first_letter) {
         oss << "{\"kind\":\"first_letter\"}";
@@ -602,16 +589,10 @@ static std::string serializeConfigJson(const RuntimeParameters &params) {
 
     oss << "\"reranker\":{";
     oss << "\"enabled\":" << params.reranker_enabled << ",";
-    oss << "\"context_enabled\":" << params.reranker_context_enabled << ",";
-    oss << "\"min_chars\":" << static_cast<unsigned>(minChars) << ",";
-    oss << "\"min_code_len\":" << static_cast<unsigned>(minCodeLen) << ",";
-    oss << "\"max_candidates\":" << static_cast<unsigned>(maxCandidates);
+    oss << "\"context_enabled\":" << params.reranker_context_enabled;
     oss << "},";
 
-    const uint8_t maxAutoLearnChars = std::min<uint8_t>(params.learning_max_auto_learn_chars, 32);
-
-    oss << "\"learning\":{\"enabled\":" << params.learning_enabled
-        << ",\"max_auto_learn_chars\":" << static_cast<unsigned>(maxAutoLearnChars) << "}";
+    oss << "\"learning\":{\"enabled\":" << params.learning_enabled << "}";
     oss << "}";
     return oss.str();
 }
@@ -651,12 +632,10 @@ EngineOpenResult openYivacyEngine(const EngineOpenSpec &spec) {
         res.open_stage = stage;
         return false;
     };
-    OwnedBytesView dictView, octagramView, emojiOverridesView, symbolOverridesView;
+    OwnedBytesView dictView, octagramView;
     if (!load(spec.dictionary_path, dictView, YIVACY_OPEN_STAGE_DICTIONARY,
               spec.allow_missing_dictionary) ||
-        !load(spec.octagram_path, octagramView, YIVACY_OPEN_STAGE_OCTAGRAM) ||
-        !load(spec.emoji_overrides_path, emojiOverridesView, YIVACY_OPEN_STAGE_NONE) ||
-        !load(spec.symbol_overrides_path, symbolOverridesView, YIVACY_OPEN_STAGE_NONE)) {
+        !load(spec.octagram_path, octagramView, YIVACY_OPEN_STAGE_OCTAGRAM)) {
         return res;
     }
 
@@ -681,8 +660,6 @@ EngineOpenResult openYivacyEngine(const EngineOpenSpec &spec) {
         opts.ort_dylib_path = spec.ort_dylib_path.c_str();
     }
     opts.config_json = configJson.c_str();
-    opts.emoji_overrides_json = emojiOverridesView.transfer();
-    opts.symbol_overrides_json = symbolOverridesView.transfer();
     opts.clock_fn = &yivacySystemClock;
     opts.learning_store = spec.learning_store;
 

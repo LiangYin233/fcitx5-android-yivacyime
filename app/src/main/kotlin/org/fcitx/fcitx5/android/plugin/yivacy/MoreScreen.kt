@@ -40,20 +40,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
-private enum class MorePanel { Resources, Instructions, Privacy }
+private enum class MorePanel { Instructions, Privacy }
 
 @Composable
 internal fun MoreScreen(
-    library: LibraryState?,
-    onAuthorize: () -> Unit,
-    onOpenFcitx: () -> Unit,
-    onOpenUrl: (String) -> Unit,
-    onSync: () -> Unit,
-    onExport: () -> Unit,
-    onMerge: () -> Unit,
-    onClear: () -> Unit,
+    model: LibraryViewModel,
+    host: HostActions,
     onGoToUserDict: () -> Unit,
 ) {
+    val library = model.library
     var panel by rememberSaveable { mutableStateOf<MorePanel?>(null) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -70,27 +65,16 @@ internal fun MoreScreen(
                     null -> "读取中"
                 })
                 StatusLine("词库与模型", library?.syncStatus?.label ?: "读取中")
-                SettingsAction(if (authorized) "重新授权数据目录" else "授权 Fcitx5 数据目录", Icons.Default.Lock, onClick = onAuthorize)
+                SettingsAction(if (authorized) "重新授权数据目录" else "授权 Fcitx5 数据目录", Icons.Default.Lock, onClick = host.authorize)
                 if (authorized && library.syncStatus != ResourceSync.Empty && library.syncStatus != ResourceSync.Synced) {
-                    SettingsAction("同步本地词库与模型", Icons.Default.Settings, onClick = onSync)
+                    SettingsAction("同步本地词库与模型", Icons.Default.Settings, onClick = model::retrySync)
                 }
-                SettingsAction("打开 Fcitx5", Icons.Default.Settings, onClick = onOpenFcitx)
-            }
-        }
-        if (library != null) item {
-            SettingsGroup("数据管理") {
-                SettingsAction("备份用户数据", Icons.Default.Settings, onClick = onExport)
-                SettingsAction("合并备份", Icons.Default.AddCircle, onClick = onMerge)
-                with(library.userDictionary) {
-                    if (permanentCount + frequencyCount + bigramCount + overrides.totalCount > 0) {
-                        SettingsAction("清空用户数据", Icons.Default.Lock, destructive = true, onClick = onClear)
-                    }
-                }
+                SettingsAction("打开 Fcitx5", Icons.Default.Settings, onClick = host.openFcitx)
             }
         }
         item {
             SettingsGroup("使用帮助") {
-                SettingsAction("获取词库与搭配模型", Icons.Default.AddCircle) { panel = MorePanel.Resources }
+                SettingsAction("获取词库与搭配模型", Icons.Default.AddCircle, onClick = host.openResourceGuide)
                 SettingsAction("使用说明与输入法设置", Icons.Default.Info) { panel = MorePanel.Instructions }
             }
         }
@@ -98,14 +82,13 @@ internal fun MoreScreen(
             SettingsGroup("关于") {
                 SettingsAction("隐私与离线运行", Icons.Default.Lock) { panel = MorePanel.Privacy }
                 StatusLine("插件版本", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-                StatusLine("引擎版本", library?.engineVersion ?: "—")
+                StatusLine("引擎版本", BuildConfig.ENGINE_VERSION)
             }
         }
     }
 
     val dismiss = { panel = null }
     when (panel) {
-        MorePanel.Resources -> ResourceGuideSheet(onOpenUrl, dismiss)
         MorePanel.Instructions -> GuideSheet("使用说明与输入法设置", dismiss) {
             GuideParagraph("授权与同步", "点击「授权 Fcitx5 数据目录」，在目录选择器左上角菜单中选择「Fcitx 5 for Android」。授权后，导入或修改词库和模型会自动同步，也可以查看和管理打字积累的用户词典与调频数据。")
             GuideParagraph("导入词库", "在词库管理页导入纯全拼 .dict.yaml 分表，可多选合并。单独导入 .bin 会替换主词库，并移除插件内已有的源文件。")
@@ -113,7 +96,7 @@ internal fun MoreScreen(
             GuideParagraph("Octagram 搭配模型", "导入 .gram 模型后，可在 Fcitx5 的「字在输入法」设置中开关 Octagram 模型与搭配上下文。")
             TextButton(onClick = {
                 dismiss()
-                onOpenFcitx()
+                host.openFcitx()
             }) { Text("打开 Fcitx5") }
         }
         MorePanel.Privacy -> GuideSheet("隐私与离线运行", dismiss) {
@@ -161,10 +144,10 @@ private fun SettingsGroup(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun SettingsAction(label: String, icon: ImageVector, destructive: Boolean = false, onClick: () -> Unit) {
+private fun SettingsAction(label: String, icon: ImageVector, onClick: () -> Unit) {
     ListItem(
         modifier = Modifier.clickable(onClick = onClick),
-        headlineContent = { Text(label, color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface) },
+        headlineContent = { Text(label) },
         leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
         trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),

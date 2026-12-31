@@ -91,9 +91,7 @@ def verify_apk(
         libraries = {
             "libyivacy.so": ("fcitx_addon_factory_instance",),
             "libyivacy_dict_jni.so": (
-                "Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeCompileDirectory",
-                "Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeValidateBin",
-                "Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeValidateOctagram",
+                "Java_org_fcitx_fcitx5_android_plugin_yivacy_YivacyDictCompiler_nativeExec",
             ),
         }
         if expect_reranker:

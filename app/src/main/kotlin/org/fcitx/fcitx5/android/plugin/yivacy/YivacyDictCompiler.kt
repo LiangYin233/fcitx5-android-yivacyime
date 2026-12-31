@@ -1,93 +1,18 @@
 package org.fcitx.fcitx5.android.plugin.yivacy
 
-import java.io.File
+import org.json.JSONObject
 
 internal object YivacyDictCompiler {
     init {
         System.loadLibrary("yivacy_dict_jni")
     }
 
-    private fun ByteArray?.utf8(): String? = this?.toString(Charsets.UTF_8)
+    fun exec(request: JSONObject): String? =
+        nativeExec(request.toString().toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)
 
-    fun compileDirectory(srcDir: String, outBin: String, outManifest: String): String? =
-        nativeCompileDirectory(srcDir, outBin, outManifest)
-            .utf8()
-
-    fun validateBin(binFile: File): Long = nativeValidateBin(binFile.absolutePath)
-
-    fun validateOctagram(file: File): Boolean = nativeValidateOctagram(file.absolutePath)
-
-    fun engineVersion(): String? = nativeEngineVersion().utf8()
-
-    fun userDictionaryState(dbFile: File, query: UserDictionaryQuery): String? =
-        nativeUserDictionaryState(dbFile.absolutePath, query.toJson().toString()).utf8()
-
-    fun userDictDeleteEntry(dbFile: File, layer: Int, code: String, text: String): String? =
-        nativeUserDictDeleteEntry(dbFile.absolutePath, layer, code, text)
-            .utf8()
-
-    fun userDictClear(dbFile: File, scope: Int): String? =
-        nativeUserDictClear(dbFile.absolutePath, scope).utf8()
-
-    fun userDictExportJson(dbFile: File, outJsonFile: File): String? =
-        nativeUserDictExportJson(dbFile.absolutePath, outJsonFile.absolutePath)
-            .utf8()
-
-    fun userDictMergeJson(dbFile: File, jsonFile: File): String? =
-        nativeUserDictMergeJson(dbFile.absolutePath, jsonFile.absolutePath)
-            .utf8()
-
-    fun userOverrideClear(dbFile: File, code: String, text: String): String? =
-        nativeUserOverrideClear(dbFile.absolutePath, code, text)
-            .utf8()
-
-    fun userOverrideClearAll(dbFile: File): String? =
-        nativeUserOverrideClearAll(dbFile.absolutePath)
-            .utf8()
+    fun execOk(request: JSONObject, failureMessage: String): JSONObject =
+        requireOkJson(exec(request), failureMessage)
 
     @JvmStatic
-    private external fun nativeCompileDirectory(
-        srcDir: String,
-        outBinPath: String,
-        outManifestPath: String,
-    ): ByteArray?
-
-    @JvmStatic
-    private external fun nativeValidateBin(binPath: String): Long
-
-    @JvmStatic
-    private external fun nativeValidateOctagram(path: String): Boolean
-
-    @JvmStatic
-    private external fun nativeEngineVersion(): ByteArray?
-
-    @JvmStatic
-    private external fun nativeUserDictionaryState(dbPath: String, query: String): ByteArray?
-
-    @JvmStatic
-    private external fun nativeUserDictDeleteEntry(
-        dbPath: String,
-        layer: Int,
-        code: String,
-        text: String,
-    ): ByteArray?
-
-    @JvmStatic
-    private external fun nativeUserDictClear(dbPath: String, scope: Int): ByteArray?
-
-    @JvmStatic
-    private external fun nativeUserDictExportJson(dbPath: String, outJsonPath: String): ByteArray?
-
-    @JvmStatic
-    private external fun nativeUserDictMergeJson(dbPath: String, jsonPath: String): ByteArray?
-
-    @JvmStatic
-    private external fun nativeUserOverrideClear(
-        dbPath: String,
-        code: String,
-        text: String,
-    ): ByteArray?
-
-    @JvmStatic
-    private external fun nativeUserOverrideClearAll(dbPath: String): ByteArray?
+    private external fun nativeExec(request: ByteArray): ByteArray?
 }

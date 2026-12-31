@@ -185,7 +185,6 @@ int testEngineVersionAndParameters(const std::string &dictPath) {
     spec.dictionary_path = dictPath;
     spec.params.reranker_enabled = false;
     spec.params.fuzzy.zh_z = true;
-    spec.params.max_correction_edits = 2;
 
     auto opened = yivacy::openYivacyEngine(spec);
     REQUIRE(opened.error_code == YIVACY_OK);
@@ -1069,7 +1068,6 @@ int testConfigParameterCombinations(const std::string &dictPath) {
         const auto edits = static_cast<uint8_t>(i % 3);
         yivacy::EngineOpenSpec spec;
         spec.dictionary_path = dictPath;
-        spec.params.max_correction_edits = edits;
         spec.params.abbrev_first_letter = (edits % 2 == 0);
         spec.params.abbrev_zh_ch_sh = (edits > 0);
         spec.params.fuzzy.zh_z = true;
@@ -1086,7 +1084,6 @@ int testConfigParameterCombinations(const std::string &dictPath) {
         spec.params.reranker_enabled = false;
         spec.params.reranker_context_enabled = false;
         spec.params.learning_enabled = (edits != 0);
-        spec.params.learning_max_auto_learn_chars = edits * 3;
 
         auto opened = yivacy::openYivacyEngine(spec);
         REQUIRE(opened.error_code == YIVACY_OK);
@@ -1283,34 +1280,33 @@ int testCandidateActionsAndPredictions(const std::string &dictPath) {
 int testPunctuationMapping() {
     using yivacy::chinesePunctuation;
 
-    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kComma, false), "，") == 0);
-    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kPeriod, false), "。") == 0);
-    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kComma, true), "《") == 0);
-    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kPeriod, true), "》") == 0);
-    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kLess, false), "《") == 0);
-    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kGreater, false), "》") == 0);
-    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kSemicolon, false), "；") == 0);
-    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kColon, false), "：") == 0);
-    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kQuestion, false), "？") == 0);
-    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kBracketLeft, false), "【") == 0);
-    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kBracketRight, false), "】") == 0);
+    REQUIRE(std::strcmp(chinesePunctuation(',', false), "，") == 0);
+    REQUIRE(std::strcmp(chinesePunctuation('.', false), "。") == 0);
+    REQUIRE(std::strcmp(chinesePunctuation(',', true), "《") == 0);
+    REQUIRE(std::strcmp(chinesePunctuation('.', true), "》") == 0);
+    REQUIRE(std::strcmp(chinesePunctuation('<', false), "《") == 0);
+    REQUIRE(std::strcmp(chinesePunctuation('>', false), "》") == 0);
+    REQUIRE(std::strcmp(chinesePunctuation(';', false), "；") == 0);
+    REQUIRE(std::strcmp(chinesePunctuation(':', false), "：") == 0);
+    REQUIRE(std::strcmp(chinesePunctuation('?', false), "？") == 0);
+    REQUIRE(std::strcmp(chinesePunctuation('[', false), "【") == 0);
+    REQUIRE(std::strcmp(chinesePunctuation(']', false), "】") == 0);
 
     // Backslash commits the enumeration comma; the hyphen has no mapping.
-    REQUIRE(std::strcmp(chinesePunctuation(yivacy::punct::kBackslash, false), "、") == 0);
-    REQUIRE(chinesePunctuation(yivacy::punct::kBackslash, true) == nullptr);
-    REQUIRE(chinesePunctuation(yivacy::punct::kMinus, false) == nullptr);
+    REQUIRE(std::strcmp(chinesePunctuation('\\', false), "、") == 0);
+    REQUIRE(chinesePunctuation('\\', true) == nullptr);
+    REQUIRE(chinesePunctuation('-', false) == nullptr);
 
     // Quotes alternate between opening and closing characters.
-    using yivacy::quoteKind;
+    using yivacy::isQuoteKey;
     using yivacy::quotePunctuation;
-    using yivacy::QuoteKind;
-    REQUIRE(quoteKind(yivacy::punct::kApostrophe) == QuoteKind::Single);
-    REQUIRE(quoteKind(yivacy::punct::kQuotedbl) == QuoteKind::Double);
-    REQUIRE(quoteKind(yivacy::punct::kComma) == QuoteKind::None);
-    REQUIRE(std::strcmp(quotePunctuation(QuoteKind::Single, false), "‘") == 0);
-    REQUIRE(std::strcmp(quotePunctuation(QuoteKind::Single, true), "’") == 0);
-    REQUIRE(std::strcmp(quotePunctuation(QuoteKind::Double, false), "“") == 0);
-    REQUIRE(std::strcmp(quotePunctuation(QuoteKind::Double, true), "”") == 0);
+    REQUIRE(isQuoteKey('\''));
+    REQUIRE(isQuoteKey('"'));
+    REQUIRE(!isQuoteKey(','));
+    REQUIRE(std::strcmp(quotePunctuation('\'', false), "‘") == 0);
+    REQUIRE(std::strcmp(quotePunctuation('\'', true), "’") == 0);
+    REQUIRE(std::strcmp(quotePunctuation('"', false), "“") == 0);
+    REQUIRE(std::strcmp(quotePunctuation('"', true), "”") == 0);
 
     // Letters, digits and space are never punctuation.
     REQUIRE(chinesePunctuation('a', false) == nullptr);

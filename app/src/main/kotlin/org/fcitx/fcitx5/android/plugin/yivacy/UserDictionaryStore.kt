@@ -12,17 +12,43 @@ internal const val USER_DB_NAME = "user.db"
 internal const val USER_DB_WAL_NAME = "user.db-wal"
 internal const val USER_DB_SHM_NAME = "user.db-shm"
 internal const val USER_DB_PENDING_NAME = "user.db.pending"
+internal const val USER_DICT_PAGE_SIZE = 8
 
-internal enum class UserDictionaryLayer(val wireId: Int, val title: String, val frequencyHeader: String, val emptyText: String) {
-    Permanent(1, "用户词典记忆", "频次", "暂无永久词条"),
-    Frequency(0, "智能调频记忆", "使用次数", "暂无调频记录"),
+internal data class Page<T>(
+    val pageIndex: Int = 0,
+    val totalCount: Long = 0,
+    val entries: List<T> = emptyList(),
+) {
+    val pageCount: Int
+        get() = if (totalCount == 0L) 0 else ((totalCount - 1) / USER_DICT_PAGE_SIZE + 1).toInt()
 }
 
-internal enum class UserDictionaryClearScope(val wireId: Int, val label: String) {
-    All(2, "全部用户词条、调频、上下文与候选屏蔽/置顶"),
-    Permanent(1, "仅用户词典记忆"),
-    Frequency(0, "仅智能调频记忆"),
-    Context(3, "仅上下文搭配"),
+internal enum class UserDictionaryLayer(
+    val wireName: String,
+    val title: String,
+    val frequencyHeader: String,
+    val emptyText: String,
+) {
+    Permanent("permanent", "用户词典记忆", "频次", "暂无永久词条"),
+    Frequency("frequency", "智能调频记忆", "使用次数", "暂无调频记录"),
+}
+
+internal enum class UserDictionaryClearScope(val wireName: String, val label: String) {
+    All("all", "全部用户词条、调频、上下文与候选屏蔽/置顶"),
+    Permanent("permanent", "仅用户词典记忆"),
+    Frequency("frequency", "仅智能调频记忆"),
+    Context("context_bigram", "仅上下文搭配"),
+}
+
+internal enum class UserDictionaryCategory(
+    val wireName: String,
+    val label: String,
+    val layer: UserDictionaryLayer? = null,
+) {
+    Permanent("permanent", "永久词条", UserDictionaryLayer.Permanent),
+    Frequency("frequency", "智能调频", UserDictionaryLayer.Frequency),
+    Context("context", "上下文"),
+    Candidates("candidates", "候选管理"),
 }
 
 internal enum class CandidateOverrideKind(val wireName: String, val label: String) {
@@ -41,55 +67,61 @@ internal enum class UserDictionarySort(val wireName: String, val label: String) 
     Alphabetical("alphabetical", "按拼音排序"),
 }
 
-internal data class PageQuery(
+internal data class UserDictionaryQuery(
+    val category: UserDictionaryCategory = UserDictionaryCategory.Permanent,
     val sort: UserDictionarySort = UserDictionarySort.Frequency,
     val search: String = "",
     val page: Int = 0,
 ) {
-    fun toJson(): JSONObject = JSONObject()
+    fun toJson(dbFile: File): JSONObject = JSONObject()
+        .put("op", "user_dictionary_state")
+        .put("db_path", dbFile.absolutePath)
+        .put("category", category.wireName)
         .put("sort", sort.wireName)
         .put("search", search)
         .put("page", page)
-}
-
-internal data class UserDictionaryQuery(
-    val permanent: PageQuery = PageQuery(),
-    val frequency: PageQuery = PageQuery(),
-    val bigrams: PageQuery = PageQuery(),
-    val overridePage: Int = 0,
-) {
-    fun toJson(): JSONObject = JSONObject()
-        .put("permanent", permanent.toJson())
-        .put("frequency", frequency.toJson())
-        .put("bigrams", bigrams.toJson())
-        .put("override_page", overridePage)
         .put("page_size", USER_DICT_PAGE_SIZE)
 }
 
-internal data class UserDictionaryEntry(
-    val code: String,
-    val text: String,
-    val frequency: Long?,
-    val probation: Boolean,
-)
+internal sealed interface UserDictionaryItem {
+    data class Entry(
+        val code: String,
+        val text: String,
+        val frequency: Long?,
+        val probation: Boolean,
+    ) : UserDictionaryItem
 
-internal data class ContextBigram(val previousWord: String, val nextWord: String, val frequency: Long)
+    data class Bigram(
+        val previousWord: String,
+        val nextWord: String,
+        val frequency: Long,
+    ) : UserDictionaryItem
 
-internal data class CandidateOverrideEntry(
-    val code: String,
-    val text: String,
-    val kind: CandidateOverrideKind,
-)
+    data class Override(
+        val code: String,
+        val text: String,
+        val kind: CandidateOverrideKind,
+    ) : UserDictionaryItem
+}
 
 internal data class UserDictionaryState(
     val permanentCount: Long,
     val frequencyCount: Long,
     val bigramCount: Long,
-    val permanentPage: Page<UserDictionaryEntry>,
-    val frequencyPage: Page<UserDictionaryEntry>,
-    val overrides: Page<CandidateOverrideEntry>,
-    val bigrams: Page<ContextBigram>,
-)
+    val overrideCount: Long,
+    val category: UserDictionaryCategory,
+    val page: Page<UserDictionaryItem>,
+) {
+    val totalEntries: Long
+        get() = permanentCount + frequencyCount + bigramCount + overrideCount
+
+    fun countFor(target: UserDictionaryCategory): Long = when (target) {
+        UserDictionaryCategory.Permanent -> permanentCount
+        UserDictionaryCategory.Frequency -> frequencyCount
+        UserDictionaryCategory.Context -> bigramCount
+        UserDictionaryCategory.Candidates -> overrideCount
+    }
+}
 
 internal class UserDictionaryStore(private val context: Context) {
     private val userCacheDir = File(context.filesDir, "user_cache")
@@ -122,19 +154,27 @@ internal class UserDictionaryStore(private val context: Context) {
 
     fun read(query: UserDictionaryQuery): UserDictionaryState =
         parseUserDictionaryState(
-            requireOkJson(YivacyDictCompiler.userDictionaryState(userCacheDb, query), "读取用户词典失败"),
+            query.category,
+            YivacyDictCompiler.execOk(query.toJson(userCacheDb), "读取用户词典失败"),
         )
 
     fun deleteUserEntry(layer: UserDictionaryLayer, code: String, text: String): Notice =
         mutateUserDbChecked("删除词条失败", "词条已删除") { workDb ->
-            YivacyDictCompiler.userDictDeleteEntry(workDb, layer.wireId, code, text)
+            JSONObject()
+                .put("op", "delete_user_entry")
+                .put("db_path", workDb.absolutePath)
+                .put("layer", layer.wireName)
+                .put("code", code)
+                .put("text", text)
         }
 
-    fun deleteBigram(entry: ContextBigram): Notice =
+    fun deleteBigram(entry: UserDictionaryItem.Bigram): Notice =
         mutateUserDbChecked("删除上下文搭配失败", "上下文搭配已删除") { workDb ->
-            YivacyDictCompiler.userDictDeleteEntry(
-                workDb, UserDictionaryClearScope.Context.wireId, entry.previousWord, entry.nextWord,
-            )
+            JSONObject()
+                .put("op", "delete_bigram")
+                .put("db_path", workDb.absolutePath)
+                .put("previous_word", entry.previousWord)
+                .put("next_word", entry.nextWord)
         }
 
     fun clearUserDictionary(scope: UserDictionaryClearScope): Notice =
@@ -142,24 +182,36 @@ internal class UserDictionaryStore(private val context: Context) {
             "清空用户词典失败",
             if (scope == UserDictionaryClearScope.Context) "上下文搭配已清空" else "用户词典已清空",
         ) { workDb ->
-            YivacyDictCompiler.userDictClear(workDb, scope.wireId)
+            JSONObject()
+                .put("op", "clear_user_dictionary")
+                .put("db_path", workDb.absolutePath)
+                .put("scope", scope.wireName)
         }
 
     fun deleteUserOverride(code: String, text: String): Notice =
         mutateUserDbChecked("删除候选屏蔽或置顶失败", "已取消「$text」的屏蔽或置顶") { workDb ->
-            YivacyDictCompiler.userOverrideClear(workDb, code, text)
+            JSONObject()
+                .put("op", "clear_user_override")
+                .put("db_path", workDb.absolutePath)
+                .put("code", code)
+                .put("text", text)
         }
 
     fun clearUserOverrides(): Notice =
         mutateUserDbChecked("清空候选屏蔽与置顶失败", "候选屏蔽与置顶已清空") { workDb ->
-            YivacyDictCompiler.userOverrideClearAll(workDb)
+            JSONObject()
+                .put("op", "clear_all_user_overrides")
+                .put("db_path", workDb.absolutePath)
         }
 
     fun exportUserData(target: Uri): Notice {
         refresh()
         return withUserStagingFile(".export-", ".json") { stagingJson ->
-            requireOkJson(
-                YivacyDictCompiler.userDictExportJson(userCacheDb, stagingJson),
+            YivacyDictCompiler.execOk(
+                JSONObject()
+                    .put("op", "export_user_json")
+                    .put("db_path", userCacheDb.absolutePath)
+                    .put("out_json", stagingJson.absolutePath),
                 "导出用户数据失败",
             )
             writeFileToUri(resolver, stagingJson, target)
@@ -174,9 +226,12 @@ internal class UserDictionaryStore(private val context: Context) {
         }
         return withUserStagingFile(".merge-", ".json") { stagingJson ->
             copyUriToFile(resolver, uri, stagingJson)
-            val result = mutateUserDb("合并用户数据失败") { workDb ->
-                val result = requireOkJson(
-                    YivacyDictCompiler.userDictMergeJson(workDb, stagingJson),
+            mutateUserDb("合并用户数据失败") { workDb ->
+                val result = YivacyDictCompiler.execOk(
+                    JSONObject()
+                        .put("op", "merge_user_json")
+                        .put("db_path", workDb.absolutePath)
+                        .put("json", stagingJson.absolutePath),
                     "合并用户数据备份失败",
                 )
                 val report = result.getJSONObject("report")
@@ -189,7 +244,6 @@ internal class UserDictionaryStore(private val context: Context) {
                     if (conflicts > 0) append("，读音冲突 $conflicts 条")
                 }
             }
-            if (result is Notice.SyncFailed) result.copy(retry = { importUserData(uri) }) else result
         }
     }
 
@@ -216,9 +270,9 @@ internal class UserDictionaryStore(private val context: Context) {
     private fun mutateUserDbChecked(
         failureTitle: String,
         successMessage: String,
-        call: (workDb: File) -> String?,
+        buildRequest: (workDb: File) -> JSONObject,
     ): Notice = mutateUserDb(failureTitle) { workDb ->
-        requireOkJson(call(workDb), failureTitle)
+        YivacyDictCompiler.execOk(buildRequest(workDb), failureTitle)
         successMessage
     }
 
@@ -229,10 +283,7 @@ internal class UserDictionaryStore(private val context: Context) {
                 pullUserDbIntoDir(remote, workDir)
                 val workDb = File(workDir, USER_DB_NAME)
                 val message = action(workDb)
-                val result = publishUpdatedUserDb(workDb, remote, message)
-                if (result is Notice.SyncFailed) {
-                    result.copy(retry = { mutateUserDb(failureTitle, action) })
-                } else result
+                publishUpdatedUserDb(workDb, remote, message)
             }
         } catch (error: DictionaryOperationException) {
             Notice.Error(failureTitle, error.message ?: failureTitle)
@@ -273,12 +324,18 @@ internal class UserDictionaryStore(private val context: Context) {
             val remoteDb = File(workDir, USER_DB_NAME)
             if (pullRemoteUserDbIntoDir(remote, workDir)) {
                 val exportJson = File(workDir, "local.json")
-                requireOkJson(
-                    YivacyDictCompiler.userDictExportJson(userLocalDb, exportJson),
+                YivacyDictCompiler.execOk(
+                    JSONObject()
+                        .put("op", "export_user_json")
+                        .put("db_path", userLocalDb.absolutePath)
+                        .put("out_json", exportJson.absolutePath),
                     "导出本地用户数据失败",
                 )
-                requireOkJson(
-                    YivacyDictCompiler.userDictMergeJson(remoteDb, exportJson),
+                YivacyDictCompiler.execOk(
+                    JSONObject()
+                        .put("op", "merge_user_json")
+                        .put("db_path", remoteDb.absolutePath)
+                        .put("json", exportJson.absolutePath),
                     "合并本地与 Fcitx5 用户词典失败",
                 )
                 remote.sync(remoteDb, USER_DB_PENDING_NAME)
@@ -291,33 +348,42 @@ internal class UserDictionaryStore(private val context: Context) {
     }
 }
 
-internal fun parseUserDictionaryState(json: JSONObject): UserDictionaryState = UserDictionaryState(
-    permanentCount = json.getLong("permanent_count"),
-    frequencyCount = json.getLong("frequency_count"),
-    bigramCount = json.getLong("bigram_count"),
-    permanentPage = readEntryPage(json.getJSONObject("permanent")),
-    frequencyPage = readEntryPage(json.getJSONObject("frequency")),
-    bigrams = json.getJSONObject("context_bigrams").toPage { entry ->
-        ContextBigram(entry.getString("previous_word"), entry.getString("next_word"), entry.getLong("frequency"))
-    },
-    overrides = json.getJSONObject("overrides").toPage { entry ->
-        CandidateOverrideKind.fromWire(entry.getString("kind"))?.let { kind ->
-            CandidateOverrideEntry(entry.getString("code"), entry.getString("text"), kind)
+private fun parseUserDictionaryState(
+    category: UserDictionaryCategory,
+    json: JSONObject,
+): UserDictionaryState {
+    val pageJson = json.getJSONObject("page")
+    val entries = pageJson.getJSONArray("entries").objects().mapNotNull { entry ->
+        when (category) {
+            UserDictionaryCategory.Permanent, UserDictionaryCategory.Frequency ->
+                UserDictionaryItem.Entry(
+                    code = entry.getString("code"),
+                    text = entry.getString("text"),
+                    probation = entry.getBoolean("probation"),
+                    frequency = if (entry.isNull("frequency")) null else entry.getLong("frequency"),
+                )
+            UserDictionaryCategory.Context ->
+                UserDictionaryItem.Bigram(
+                    previousWord = entry.getString("previous_word"),
+                    nextWord = entry.getString("next_word"),
+                    frequency = entry.getLong("frequency"),
+                )
+            UserDictionaryCategory.Candidates ->
+                CandidateOverrideKind.fromWire(entry.getString("kind"))?.let { kind ->
+                    UserDictionaryItem.Override(entry.getString("code"), entry.getString("text"), kind)
+                }
         }
-    },
-)
-
-private fun readEntryPage(json: JSONObject): Page<UserDictionaryEntry> = json.toPage { entry ->
-    UserDictionaryEntry(
-        code = entry.getString("code"),
-        text = entry.getString("text"),
-        probation = entry.getBoolean("probation"),
-        frequency = if (entry.isNull("frequency")) null else entry.getLong("frequency"),
+    }
+    return UserDictionaryState(
+        permanentCount = json.getLong("permanent_count"),
+        frequencyCount = json.getLong("frequency_count"),
+        bigramCount = json.getLong("bigram_count"),
+        overrideCount = json.getLong("override_count"),
+        category = category,
+        page = Page(
+            pageIndex = pageJson.getInt("page_index"),
+            totalCount = pageJson.getLong("total_count"),
+            entries = entries,
+        ),
     )
 }
-
-private inline fun <T : Any> JSONObject.toPage(transform: (JSONObject) -> T?): Page<T> = Page(
-    pageIndex = getInt("page_index"),
-    totalCount = getLong("total_count"),
-    entries = getJSONArray("entries").objects().mapNotNull { transform(it) },
-)

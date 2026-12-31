@@ -47,6 +47,13 @@ struct CandidatePage {
     bool current = false;
 };
 
+inline int64_t selectedCandidateArg(const CandidatePage &page) noexcept {
+    if (page.current && page.ids && page.selected < page.count) {
+        return static_cast<int64_t>(page.ids[page.selected]);
+    }
+    return -1;
+}
+
 struct KeyRouteResult {
     ffi::Update update{YIVACY_OK, {}};
     bool consumed = false;
@@ -105,7 +112,6 @@ struct FuzzyPinyinOptions {
 };
 
 struct RuntimeParameters {
-    uint8_t max_correction_edits = 1;
     bool abbrev_first_letter = true;
     bool abbrev_zh_ch_sh = true;
     FuzzyPinyinOptions fuzzy;
@@ -114,12 +120,8 @@ struct RuntimeParameters {
 
     bool reranker_enabled = false;
     bool reranker_context_enabled = true;
-    uint8_t reranker_min_chars = 4;
-    uint8_t reranker_min_code_len = 12;
-    uint8_t reranker_max_candidates = 20;
 
     bool learning_enabled = true;
-    uint8_t learning_max_auto_learn_chars = 6;
 
     bool emoji_enabled = true;
     bool symbol_enabled = true;
@@ -134,8 +136,6 @@ struct EngineOpenSpec {
     std::string octagram_path;
     std::string reranker_dir;
     std::string ort_dylib_path;
-    std::string emoji_overrides_path;
-    std::string symbol_overrides_path;
     RuntimeParameters params;
     const YivacyLearningStore *learning_store = nullptr;
 };

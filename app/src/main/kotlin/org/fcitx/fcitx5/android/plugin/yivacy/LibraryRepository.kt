@@ -28,13 +28,11 @@ internal data class LibraryState(
     val octagram: OctagramModel?,
     val authorized: Boolean,
     val syncStatus: ResourceSync,
-    val engineVersion: String,
     val userDictionary: UserDictionaryState,
 )
 
 internal enum class ResourceSync(val label: String) {
     Empty("尚未导入词库或模型"),
-    Unknown("同步状态未确认"),
     Pending("本地已保存，等待同步"),
     Failed("同步失败，本地文件已保存"),
     Synced("上次同步成功"),
@@ -44,7 +42,6 @@ internal fun Collection<ResourceSync>.overallSync(): ResourceSync = when {
     isEmpty() -> ResourceSync.Empty
     ResourceSync.Failed in this -> ResourceSync.Failed
     ResourceSync.Pending in this -> ResourceSync.Pending
-    ResourceSync.Unknown in this -> ResourceSync.Unknown
     else -> ResourceSync.Synced
 }
 
@@ -70,7 +67,7 @@ internal fun replacementWarning(
 
 internal sealed interface Notice {
     data class Replace(val uris: List<Uri>, val message: String) : Notice
-    data class SyncFailed(val message: String, val detail: String, val retry: (() -> Notice)? = null) : Notice
+    data class SyncFailed(val message: String, val detail: String) : Notice
     data class Toast(val message: String) : Notice
     data class Error(val title: String, val detail: String, val summary: String? = null) : Notice
     data class NeedsAuthorization(val message: String) : Notice
@@ -87,13 +84,13 @@ internal class LibraryRepository(private val context: Context, private val repor
     val userDictionary = UserDictionaryStore(context)
     private val resolver = context.contentResolver
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private var cachedEngineVersion: String? = null
 
     private val resources get() = listOf(dictBin, octagramFile).filter(File::isFile)
 
-    private fun status(file: File) = ResourceSync.valueOf(
-        prefs.getString("sync.${file.name}", ResourceSync.Unknown.name)!!
-    )
+    private fun status(file: File): ResourceSync {
+        val raw = prefs.getString("sync.${file.name}", null) ?: return ResourceSync.Pending
+        return ResourceSync.entries.firstOrNull { it.name == raw } ?: ResourceSync.Pending
+    }
 
     private fun mark(file: File, state: ResourceSync) {
         prefs.edit { putString("sync.${file.name}", state.name) }
@@ -132,19 +129,8 @@ internal class LibraryRepository(private val context: Context, private val repor
             octagram = octagram,
             authorized = treeUri != null,
             syncStatus = resources.map(::status).overallSync(),
-            engineVersion = readEngineVersion(),
             userDictionary = userDictionary.read(query),
         )
-    }
-
-    private fun readEngineVersion(): String {
-        cachedEngineVersion?.let { return it }
-        return try {
-            val json = requireOkJson(YivacyDictCompiler.engineVersion(), "读取引擎版本失败")
-            json.optString("version", "—").takeIf(String::isNotEmpty) ?: "—"
-        } catch (_: Throwable) {
-            "—"
-        }.also { cachedEngineVersion = it }
     }
 
     suspend fun importDictionaries(uris: List<Uri>, confirmed: Boolean): Notice {
@@ -199,10 +185,15 @@ internal class LibraryRepository(private val context: Context, private val repor
 
     private fun importDirectBin(uri: Uri, name: String): Notice =
         withImportedFile(uri, dictBin) { temporary ->
-            val rows = YivacyDictCompiler.validateBin(temporary)
-            if (rows < 0) {
+            val validation = try {
+                YivacyDictCompiler.execOk(
+                    JSONObject().put("op", "validate_bin").put("path", temporary.absolutePath),
+                    "词库校验失败",
+                )
+            } catch (_: DictionaryOperationException) {
                 return@withImportedFile Notice.Error("词库校验失败", "「$name」不是有效的字在 dictionary.bin 词库文件。")
             }
+            val rows = validation.getLong("rows")
             replaceFile(temporary, dictBin)
             listDictionarySources(dictsDir).forEach { it.delete() }
             manifestFile.delete()
@@ -219,7 +210,12 @@ internal class LibraryRepository(private val context: Context, private val repor
             if (temporary.length() == 0L) {
                 return@withImportedFile Notice.Error("导入失败", "选择的模型文件为空。")
             }
-            if (!YivacyDictCompiler.validateOctagram(temporary)) {
+            try {
+                YivacyDictCompiler.execOk(
+                    JSONObject().put("op", "validate_octagram").put("path", temporary.absolutePath),
+                    "导入失败",
+                )
+            } catch (_: DictionaryOperationException) {
                 return@withImportedFile Notice.Error("导入失败", "无法读取 Octagram 模型，请检查文件是否完整且符合 Rime::Grammar/1.0 格式。")
             }
             replaceFile(temporary, octagramFile)
@@ -246,37 +242,38 @@ internal class LibraryRepository(private val context: Context, private val repor
             }
             report("正在保存词库和清单…")
             replaceFile(stagedBin, dictBin)
+            replaceFile(stagedManifest, manifestFile)
             mark(dictBin, ResourceSync.Pending)
             // The local bin now contains these sources; SAF failure must not roll them back.
             onLocalPublish()
             clearDirectBinMeta()
-            try {
-                replaceFile(stagedManifest, manifestFile)
-            } catch (error: Exception) {
-                Log.e("YivacyPlugin", "词库清单发布失败", error)
-                return@withContext Notice.Error(
-                    "词库清单发布失败",
-                    "$successMessage，但本地清单未能更新，尚未同步到 Fcitx5。\n\n${error.message}",
-                )
-            }
             sync(dictBin, "$successMessage（共 ${formatRows(result.optLong("total_rows"))} 条）")
         } finally {
             staging.deleteRecursively()
         }
     }
 
-    suspend fun removeDictionaries(fileNames: List<String>): Notice = withSourceEdit { sources ->
-        sources.stageRemoval(fileNames)
-        // An empty image also replaces the Fcitx5 cache if authorization is granted later.
-        compile("词库已移除并重新生成", sources::commit)
+    suspend fun removeDictionaries(fileNames: List<String>): Notice {
+        val available = listDictionarySources(dictsDir).associateBy(File::getName)
+        val targets = fileNames.distinct().map { name ->
+            available[name] ?: throw IOException("找不到词库文件「$name」，请刷新列表后重试")
+        }
+        if (targets.size == available.size) {
+            targets.forEach(::deleteLocal)
+            return clearCompiledDictionary("词库已移除")
+        }
+        return withSourceEdit { sources ->
+            sources.stageRemoval(fileNames)
+            compile("词库已移除并重新生成", sources::commit)
+        }
     }
 
-    fun clearCompiledDictionary(): Notice {
+    fun clearCompiledDictionary(message: String = "预编译词库已清空"): Notice {
         deleteRemote(DICTIONARY_NAME)
         deleteLocal(dictBin)
         deleteLocal(manifestFile)
         clearDirectBinMeta()
-        return Notice.Toast("预编译词库已清空")
+        return Notice.Toast(message)
     }
 
     fun removeOctagram(): Notice {
@@ -302,8 +299,8 @@ internal class LibraryRepository(private val context: Context, private val repor
         val tree = FcitxSyncHelper.getAuthorizedTreeUri(context)
             ?: return Notice.NeedsAuthorization("请先授权，再同步本地文件")
         val files = resources
-        val waiting = files.filter { status(it) == ResourceSync.Failed || status(it) == ResourceSync.Pending }
-        return syncResources(tree, waiting.ifEmpty { files.filter { status(it) == ResourceSync.Unknown } }, true)
+        val waiting = files.filter { status(it) != ResourceSync.Synced }
+        return syncResources(tree, waiting, true)
     }
 
     private fun syncResources(tree: Uri, files: List<File>, includeUserData: Boolean): Notice {

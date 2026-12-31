@@ -41,6 +41,7 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
         private set
     private var pageRead: Job? = null
     private var requestId = 0L
+    private var retryAction: (() -> Unit)? = null
 
     fun refresh(showToastOnDone: Boolean = false) {
         if (progress != null) return
@@ -70,9 +71,7 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
 
     fun updateUserDictionary(query: UserDictionaryQuery) {
         if (progress != null || query == userDictQuery) return
-        val searchChanged = query.permanent.search != userDictQuery.permanent.search ||
-            query.frequency.search != userDictQuery.frequency.search ||
-            query.bigrams.search != userDictQuery.bigrams.search
+        val searchChanged = query.category == userDictQuery.category && query.search != userDictQuery.search
         userDictQuery = query
         beginRequest()
         readingPage = true
@@ -98,76 +97,75 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
         return userDictQuery
     }
 
-    fun retrySync(retry: (() -> Notice)? = null) = perform("正在重试同步…", "重试同步失败", pullRemoteUserDb = true) {
-        retry?.invoke() ?: repository.retrySync()
+    fun retrySync() {
+        val pending = retryAction
+        retryAction = null
+        notice = null
+        if (pending != null) {
+            pending()
+        } else {
+            perform("正在重试同步…", "重试同步失败", pullRemoteUserDb = true) { repository.retrySync() }
+        }
     }
 
-    fun importDictionaries(uris: List<Uri>, confirmed: Boolean = false) = perform("正在导入并处理词库…", "导入词库失败") {
-        repository.importDictionaries(uris, confirmed)
-    }
+    fun importDictionaries(uris: List<Uri>, confirmed: Boolean = false) =
+        perform("正在导入并处理词库…", "导入词库失败") { repository.importDictionaries(uris, confirmed) }
 
-    fun importOctagram(uri: Uri) = perform("正在导入 Octagram 模型…", "导入模型失败") {
-        repository.importOctagram(uri)
-    }
+    fun importOctagram(uri: Uri) =
+        perform("正在导入 Octagram 模型…", "导入模型失败") { repository.importOctagram(uri) }
 
-    fun authorize(data: Intent) = perform("正在授权并同步到 Fcitx5…", "授权或同步失败", pullRemoteUserDb = true) {
-        repository.authorizeAndSync(data)
-    }
+    fun authorize(data: Intent) =
+        perform("正在授权并同步到 Fcitx5…", "授权或同步失败", pullRemoteUserDb = true) { repository.authorizeAndSync(data) }
 
-    fun rebuild() = perform("正在编译词库…", "词库编译失败") {
-        repository.compile("词库已重新生成")
-    }
+    fun rebuild() =
+        perform("正在编译词库…", "词库编译失败") { repository.compile("词库已重新生成") }
 
-    fun removeDictionaries(fileNames: List<String>) = perform("正在移除词库并重新生成…", "移除词库失败") {
-        repository.removeDictionaries(fileNames)
-    }
+    fun removeDictionaries(fileNames: List<String>) =
+        perform("正在移除词库并重新生成…", "移除词库失败") { repository.removeDictionaries(fileNames) }
 
-    fun clearCompiledDictionary() = perform("正在清空预编译词库…", "清空预编译词库失败") {
-        repository.clearCompiledDictionary()
-    }
+    fun clearCompiledDictionary() =
+        perform("正在清空预编译词库…", "清空预编译词库失败") { repository.clearCompiledDictionary() }
 
-    fun removeOctagram() = perform("正在移除模型…", "移除模型失败") {
-        repository.removeOctagram()
-    }
+    fun removeOctagram() =
+        perform("正在移除模型…", "移除模型失败") { repository.removeOctagram() }
 
-    fun export(uri: Uri, fileName: String) = perform("正在导出 $fileName…", "导出失败") {
-        repository.export(uri, fileName)
-    }
+    fun export(uri: Uri, fileName: String) =
+        perform("正在导出 $fileName…", "导出失败") { repository.export(uri, fileName) }
 
-    fun exportUserData(uri: Uri) = perform("正在导出用户数据备份…", "导出用户数据失败") {
-        repository.userDictionary.exportUserData(uri)
-    }
+    fun exportUserData(uri: Uri) =
+        perform("正在导出用户数据备份…", "导出用户数据失败") { repository.userDictionary.exportUserData(uri) }
 
-    fun importUserData(uri: Uri) = perform("正在合并用户数据备份…", "合并用户数据失败") {
-        repository.userDictionary.importUserData(uri)
-    }
+    fun importUserData(uri: Uri) =
+        perform("正在合并用户数据备份…", "合并用户数据失败", retryOperation = true) { repository.userDictionary.importUserData(uri) }
 
     fun deleteUserEntry(layer: UserDictionaryLayer, code: String, text: String) =
-        perform("正在删除词条…", "删除词条失败") {
+        perform("正在删除词条…", "删除词条失败", retryOperation = true) {
             repository.userDictionary.deleteUserEntry(layer, code, text)
         }
 
-    fun deleteBigram(entry: ContextBigram) = perform("正在删除上下文搭配…", "删除上下文搭配失败") {
-        repository.userDictionary.deleteBigram(entry)
-    }
+    fun deleteBigram(entry: UserDictionaryItem.Bigram) =
+        perform("正在删除上下文搭配…", "删除上下文搭配失败", retryOperation = true) {
+            repository.userDictionary.deleteBigram(entry)
+        }
 
     fun clearUserDictionary(scope: UserDictionaryClearScope) =
-        perform("正在清空用户词典…", "清空用户词典失败") {
+        perform("正在清空用户词典…", "清空用户词典失败", retryOperation = true) {
             repository.userDictionary.clearUserDictionary(scope)
         }
 
-    fun deleteUserOverride(entry: CandidateOverrideEntry) =
-        perform("正在取消候选屏蔽或置顶…", "删除候选屏蔽或置顶失败") {
+    fun deleteUserOverride(entry: UserDictionaryItem.Override) =
+        perform("正在取消候选屏蔽或置顶…", "删除候选屏蔽或置顶失败", retryOperation = true) {
             repository.userDictionary.deleteUserOverride(entry.code, entry.text)
         }
 
     fun clearUserOverrides() =
-        perform("正在清空候选屏蔽与置顶…", "清空候选屏蔽与置顶失败") {
+        perform("正在清空候选屏蔽与置顶…", "清空候选屏蔽与置顶失败", retryOperation = true) {
             repository.userDictionary.clearUserOverrides()
         }
 
     fun dismissNotice() {
         notice = null
+        retryAction = null
     }
 
     fun showError(title: String, detail: String) {
@@ -183,18 +181,14 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
         pageFailed = false
         loadFailed = false
         library = state
-        userDictQuery = userDictQuery.copy(
-            permanent = userDictQuery.permanent.copy(page = state.userDictionary.permanentPage.pageIndex),
-            frequency = userDictQuery.frequency.copy(page = state.userDictionary.frequencyPage.pageIndex),
-            overridePage = state.userDictionary.overrides.pageIndex,
-            bigrams = userDictQuery.bigrams.copy(page = state.userDictionary.bigrams.pageIndex),
-        )
+        userDictQuery = userDictQuery.copy(page = state.userDictionary.page.pageIndex)
     }
 
     private fun perform(
         message: String,
         failureTitle: String,
         pullRemoteUserDb: Boolean = false,
+        retryOperation: Boolean = false,
         operation: suspend () -> Notice,
     ) {
         if (progress != null) return
@@ -220,6 +214,11 @@ internal class LibraryViewModel(application: Application) : ViewModel() {
                     loadFailed = library == null
                     pageFailed = true
                     readingPage = false
+                }
+                retryAction = if (result is Notice.SyncFailed && retryOperation) {
+                    { perform(message, failureTitle, pullRemoteUserDb, retryOperation = true, operation = operation) }
+                } else {
+                    null
                 }
                 notice = result
             } finally {

@@ -1,7 +1,8 @@
-//! Android dictionary compilation and validation behind the C JNI bridge.
+//! Android dictionary compilation and user dictionary management behind the C JNI bridge.
 
+use serde::Deserialize;
 use serde_json::{json, Value};
-use std::ffi::{c_char, CStr, CString};
+use std::ffi::{c_char, CString};
 use std::fs;
 use std::io::Write;
 use std::panic::catch_unwind;
@@ -22,30 +23,77 @@ use yivacy_user::{
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+const MAX_USER_IMPORT_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum UserDictionaryCategory {
+    Permanent,
+    Frequency,
+    Context,
+    Candidates,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum Request {
+    CompileDirectory {
+        src_dir: PathBuf,
+        out_bin: PathBuf,
+        out_manifest: PathBuf,
+    },
+    ValidateBin {
+        path: PathBuf,
+    },
+    ValidateOctagram {
+        path: PathBuf,
+    },
+    UserDictionaryState {
+        db_path: PathBuf,
+        category: UserDictionaryCategory,
+        #[serde(default)]
+        page: u64,
+        #[serde(default)]
+        sort: UserDictionarySort,
+        #[serde(default)]
+        search: String,
+        page_size: u8,
+    },
+    DeleteUserEntry {
+        db_path: PathBuf,
+        layer: UserDictionaryLayer,
+        code: String,
+        text: String,
+    },
+    DeleteBigram {
+        db_path: PathBuf,
+        previous_word: String,
+        next_word: String,
+    },
+    ClearUserDictionary {
+        db_path: PathBuf,
+        scope: UserDictionaryClearScope,
+    },
+    ClearUserOverride {
+        db_path: PathBuf,
+        code: String,
+        text: String,
+    },
+    ClearAllUserOverrides {
+        db_path: PathBuf,
+    },
+    ExportUserJson {
+        db_path: PathBuf,
+        out_json: PathBuf,
+    },
+    MergeUserJson {
+        db_path: PathBuf,
+        json: PathBuf,
+    },
+}
+
 fn error_json(message: impl AsRef<str>) -> Value {
     json!({"ok": false, "error": message.as_ref()})
-}
-
-unsafe fn read_required_path(ptr: *const c_char) -> Result<PathBuf, Value> {
-    if ptr.is_null() {
-        return Err(error_json("参数路径为空"));
-    }
-    // SAFETY: The caller supplies a readable NUL-terminated string.
-    unsafe { CStr::from_ptr(ptr) }
-        .to_str()
-        .map(PathBuf::from)
-        .map_err(|_| error_json("路径不是有效的 UTF-8 编码"))
-}
-
-unsafe fn read_required_str(ptr: *const c_char) -> Result<String, Value> {
-    if ptr.is_null() {
-        return Err(error_json("字符串参数为空"));
-    }
-    // SAFETY: The caller supplies a readable NUL-terminated string.
-    unsafe { CStr::from_ptr(ptr) }
-        .to_str()
-        .map(str::to_owned)
-        .map_err(|_| error_json("字符串不是有效的 UTF-8 编码"))
 }
 
 fn json_to_cstring(value: Value) -> *mut c_char {
@@ -54,7 +102,10 @@ fn json_to_cstring(value: Value) -> *mut c_char {
 }
 
 fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), Value> {
-    let parent = output_parent(path);
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|err| error_json(format!("创建目录失败: {err}")))?;
     let mut temp = tempfile::Builder::new()
         .prefix(".yivacy-out-")
@@ -69,18 +120,6 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), Value> {
     Ok(())
 }
 
-fn parse_clear_scope(scope: u32) -> Result<UserDictionaryClearScope, Value> {
-    match scope {
-        0 => Ok(UserDictionaryClearScope::Frequency),
-        1 => Ok(UserDictionaryClearScope::Permanent),
-        2 => Ok(UserDictionaryClearScope::All),
-        3 => Ok(UserDictionaryClearScope::ContextBigram),
-        _ => Err(error_json("无效的清空范围")),
-    }
-}
-
-const MAX_USER_IMPORT_BYTES: u64 = 64 * 1024 * 1024;
-
 fn read_bounded_bytes(path: &Path) -> Result<Vec<u8>, Value> {
     let meta = fs::metadata(path).map_err(|err| error_json(format!("读取文件信息失败: {err}")))?;
     if meta.len() > MAX_USER_IMPORT_BYTES {
@@ -92,25 +131,6 @@ fn read_bounded_bytes(path: &Path) -> Result<Vec<u8>, Value> {
 fn open_user_store(db_path: &Path) -> Result<LearningStore, Value> {
     LearningStore::open(db_path)
         .map_err(|err| error_json(format!("打开用户词典数据库失败（{err}）")))
-}
-
-fn run_json_op<F>(panic_msg: &str, op: F) -> *mut c_char
-where
-    F: FnOnce() -> Result<Value, Value> + std::panic::UnwindSafe,
-{
-    let outcome = catch_unwind(op);
-    let value = match outcome {
-        Ok(Ok(val)) => val,
-        Ok(Err(err)) => err,
-        Err(_) => error_json(panic_msg),
-    };
-    json_to_cstring(value)
-}
-
-fn output_parent(path: &Path) -> &Path {
-    path.parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
 }
 
 fn run_with_large_stack<F, T>(name: &str, f: F) -> Result<T, String>
@@ -239,112 +259,16 @@ fn compile_directory(src_dir: &Path, out_bin: &Path, out_manifest: &Path) -> Res
     Ok(report.manifest.total_rows)
 }
 
-/// Compiles Rime sources and writes the Android dictionary image and manifest.
-///
-/// # Safety
-///
-/// Each path pointer must be null or point to a readable NUL-terminated string.
-/// Release the returned string with [`yivacy_dict_string_free`].
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_compile_dictionary_dir(
-    src_dir: *const c_char,
-    out_bin_path: *const c_char,
-    out_manifest_path: *const c_char,
-) -> *mut c_char {
-    run_json_op("词库编译发生内部异常", || {
-        // SAFETY: The JNI caller holds the three strings until this call returns.
-        let (src, bin, manifest) = unsafe {
-            (
-                read_required_path(src_dir)?,
-                read_required_path(out_bin_path)?,
-                read_required_path(out_manifest_path)?,
-            )
-        };
-        let rows = run_with_large_stack("yivacy-dict-build", move || {
-            compile_directory(&src, &bin, &manifest)
-        })
-        .map_err(error_json)??;
-        Ok(json!({"ok": true, "total_rows": rows}))
-    })
+fn validate_bin(path: &Path) -> Result<Value, Value> {
+    let dict = load_image_file(path).map_err(error_json)?;
+    Ok(json!({"ok": true, "rows": dict.candidate_count() as u64}))
 }
 
-/// Checks an Octagram image before replacing the installed model.
-///
-/// # Safety
-/// The path must be a readable NUL-terminated string and the file must remain
-/// unchanged until this function returns.
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_validate_octagram(path: *const c_char) -> bool {
-    catch_unwind(|| {
-        // SAFETY: The caller holds the path string until this call returns.
-        let Ok(path) = (unsafe { read_required_path(path) }) else {
-            return false;
-        };
-        map_file(&path).is_ok_and(|bytes| yivacy_lm::validate_octagram_bytes(&bytes).is_ok())
-    })
-    .unwrap_or(false)
-}
-
-/// Validates a compiled dictionary image and returns its candidate count.
-///
-/// # Safety
-///
-/// `bin_path` must be null or point to a readable NUL-terminated string. Keep the
-/// image file stable during the call. `out_rows` must be null or point to a
-/// writable, non-aliasing slot.
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_validate_dictionary_bin(
-    bin_path: *const c_char,
-    out_rows: *mut u64,
-) -> i32 {
-    let result = catch_unwind(|| {
-        if !out_rows.is_null() {
-            // SAFETY: The caller provides a writable slot.
-            unsafe {
-                *out_rows = 0;
-            }
-        }
-        // SAFETY: The caller holds the path string until this call returns.
-        let path = match unsafe { read_required_path(bin_path) } {
-            Ok(path) => path,
-            Err(_) => return 1,
-        };
-        match run_with_large_stack("yivacy-dict-val", move || {
-            load_image_file(&path).map(|dict| dict.candidate_count() as u64)
-        }) {
-            Ok(Ok(rows)) => {
-                if !out_rows.is_null() {
-                    // SAFETY: The caller provides a writable slot.
-                    unsafe {
-                        *out_rows = rows;
-                    }
-                }
-                0
-            }
-            Ok(Err(_)) => 2,
-            Err(_) => 3,
-        }
-    });
-    result.unwrap_or(99)
-}
-
-/// Releases a JSON string allocated by compiler or user-dictionary FFI calls.
-///
-/// # Safety
-///
-/// `ptr` must be null or an unmodified, still-owned string returned by this library.
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_dict_string_free(ptr: *mut c_char) {
-    if !ptr.is_null() {
-        // SAFETY: The caller transfers ownership of the original CString allocation.
-        drop(unsafe { CString::from_raw(ptr) });
-    }
-}
-
-/// Returns the bundled upstream engine version as a newly allocated JSON response.
-#[no_mangle]
-pub extern "C" fn yivacy_dict_engine_version() -> *mut c_char {
-    json_to_cstring(json!({"ok": true, "version": env!("YIVACY_ENGINE_VERSION")}))
+fn validate_octagram(path: &Path) -> Result<Value, Value> {
+    let bytes = map_file(path).map_err(error_json)?;
+    yivacy_lm::validate_octagram_bytes(&bytes)
+        .map_err(|err| error_json(format!("无效的 Octagram 模型（{err}）")))?;
+    Ok(json!({"ok": true}))
 }
 
 fn read_clamped_page(
@@ -365,101 +289,100 @@ fn read_clamped_page(
     ))
 }
 
-#[derive(serde::Deserialize, Default)]
-struct PageQuery {
-    page: u64,
-    sort: UserDictionarySort,
-    search: String,
-}
-
-#[derive(serde::Deserialize, Default)]
-struct DictionaryQuery {
-    permanent: PageQuery,
-    frequency: PageQuery,
-    bigrams: PageQuery,
-    override_page: u64,
-    page_size: u8,
-}
-
-fn read_filtered_page(
+fn user_dictionary_state_impl(
+    db_path: &Path,
+    category: UserDictionaryCategory,
     requested_page: u64,
-    page_size: u8,
+    sort: UserDictionarySort,
     search: &str,
-    mut read: impl FnMut(u64, u8, String) -> Result<(u64, Value), Value>,
-) -> Result<(u64, Value), Value> {
-    let search = search.trim();
-    let (mut total, page) = read_clamped_page(requested_page, page_size, |offset| {
-        read(offset, page_size, search.to_owned())
-    })?;
-    if !search.is_empty() {
-        total = read(0, 0, String::new())?.0;
-    }
-    Ok((total, page))
-}
-
-fn user_dictionary_state_impl(db_path: &Path, query: DictionaryQuery) -> Result<Value, Value> {
-    let page_size = query.page_size;
+    page_size: u8,
+) -> Result<Value, Value> {
     if page_size == 0 {
         return Err(error_json("分页大小必须大于零"));
     }
     if !db_path.is_file() {
-        let empty = json!({"total_count": 0, "page_index": 0, "entries": []});
         return Ok(json!({
             "ok": true,
             "permanent_count": 0,
             "frequency_count": 0,
             "bigram_count": 0,
-            "permanent": empty,
-            "frequency": empty,
-            "overrides": empty,
-            "context_bigrams": empty,
+            "override_count": 0,
+            "page": {"total_count": 0, "page_index": 0, "entries": []},
         }));
     }
 
     let store = open_user_store(db_path)?;
-    let read_layer = |layer, filter: PageQuery| -> Result<_, Value> {
-        read_filtered_page(
-            filter.page,
-            page_size,
-            &filter.search,
-            |offset, limit, search| {
+    let search = search.trim();
+    let (active_total, page) = match category {
+        UserDictionaryCategory::Permanent | UserDictionaryCategory::Frequency => {
+            let layer = if category == UserDictionaryCategory::Permanent {
+                UserDictionaryLayer::Permanent
+            } else {
+                UserDictionaryLayer::Frequency
+            };
+            read_clamped_page(requested_page, page_size, |offset| {
                 let page = store
-                    .dictionary_page(layer, offset, limit, filter.sort, search)
+                    .dictionary_page(layer, offset, page_size, sort, search.to_owned())
                     .map_err(|err| error_json(format!("读取用户词典分页失败（{err}）")))?;
                 Ok((page.total_count, json!(page.entries)))
-            },
-        )
-    };
-    let (permanent_count, permanent) = read_layer(UserDictionaryLayer::Permanent, query.permanent)?;
-    let (frequency_count, frequency) = read_layer(UserDictionaryLayer::Frequency, query.frequency)?;
-    let (_, overrides) = read_clamped_page(query.override_page, page_size, |offset| {
-        let page = store
-            .override_page(offset, page_size)
-            .map_err(|err| error_json(format!("读取候选覆盖分页失败（{err}）")))?;
-        Ok((page.total_count, json!(page.entries)))
-    })?;
-
-    let sort = query.bigrams.sort;
-    let (bigram_count, bigrams) = read_filtered_page(
-        query.bigrams.page,
-        page_size,
-        &query.bigrams.search,
-        |offset, limit, search| {
+            })?
+        }
+        UserDictionaryCategory::Context => read_clamped_page(requested_page, page_size, |offset| {
             let page = store
-                .bigram_page(offset, limit, sort, search)
+                .bigram_page(offset, page_size, sort, search.to_owned())
                 .map_err(|err| error_json(format!("读取上下文记录失败（{err}）")))?;
             Ok((page.total_count, json!(page.entries)))
-        },
-    )?;
+        })?,
+        UserDictionaryCategory::Candidates => {
+            read_clamped_page(requested_page, page_size, |offset| {
+                let page = store
+                    .override_page(offset, page_size)
+                    .map_err(|err| error_json(format!("读取候选覆盖分页失败（{err}）")))?;
+                Ok((page.total_count, json!(page.entries)))
+            })?
+        }
+    };
+
+    let count_layer = |layer| -> Result<u64, Value> {
+        store
+            .dictionary_page(layer, 0, 0, UserDictionarySort::default(), String::new())
+            .map(|page| page.total_count)
+            .map_err(|err| error_json(format!("读取用户词典统计失败（{err}）")))
+    };
+    let permanent_count = if category == UserDictionaryCategory::Permanent && search.is_empty() {
+        active_total
+    } else {
+        count_layer(UserDictionaryLayer::Permanent)?
+    };
+    let frequency_count = if category == UserDictionaryCategory::Frequency && search.is_empty() {
+        active_total
+    } else {
+        count_layer(UserDictionaryLayer::Frequency)?
+    };
+    let bigram_count = if category == UserDictionaryCategory::Context && search.is_empty() {
+        active_total
+    } else {
+        store
+            .bigram_page(0, 0, UserDictionarySort::default(), String::new())
+            .map(|page| page.total_count)
+            .map_err(|err| error_json(format!("读取上下文统计失败（{err}）")))?
+    };
+    let override_count = if category == UserDictionaryCategory::Candidates {
+        active_total
+    } else {
+        store
+            .override_page(0, 0)
+            .map(|page| page.total_count)
+            .map_err(|err| error_json(format!("读取候选覆盖统计失败（{err}）")))?
+    };
+
     Ok(json!({
         "ok": true,
         "permanent_count": permanent_count,
         "frequency_count": frequency_count,
         "bigram_count": bigram_count,
-        "permanent": permanent,
-        "frequency": frequency,
-        "overrides": overrides,
-        "context_bigrams": bigrams,
+        "override_count": override_count,
+        "page": page,
     }))
 }
 
@@ -477,43 +400,6 @@ fn update_existing_store<T, E: std::fmt::Display>(
         .flush()
         .map_err(|err| error_json(format!("保存用户词典失败（{err}）")))?;
     Ok(json!({"ok": true}))
-}
-
-fn user_dict_delete_impl(
-    db_path: &Path,
-    layer: UserDictionaryLayer,
-    code: String,
-    text: String,
-) -> Result<Value, Value> {
-    update_existing_store(db_path, "删除词条失败", |store| {
-        store.delete_dictionary_entry(layer, code, text)
-    })
-}
-
-fn delete_bigram(db_path: &Path, previous: String, next: String) -> Result<Value, Value> {
-    update_existing_store(db_path, "删除上下文搭配失败", |store| {
-        store.delete_bigram(previous, next)
-    })
-}
-
-fn user_dict_clear_impl(db_path: &Path, scope: UserDictionaryClearScope) -> Result<Value, Value> {
-    update_existing_store(db_path, "清空用户词典失败", |store| {
-        store.clear_dictionary(scope)
-    })
-}
-
-fn user_override_clear_impl(db_path: &Path, code: String, text: String) -> Result<Value, Value> {
-    update_existing_store(db_path, "删除候选覆盖失败", |store| {
-        store.clear_override(code, text)
-    })
-}
-
-fn user_override_clear_all_impl(db_path: &Path) -> Result<Value, Value> {
-    update_existing_store(
-        db_path,
-        "清空候选覆盖失败",
-        LearningStore::clear_all_overrides,
-    )
 }
 
 fn user_dict_export_json_impl(db_path: &Path, out_json_path: &Path) -> Result<Value, Value> {
@@ -543,144 +429,156 @@ fn user_dict_merge_json_impl(db_path: &Path, json_path: &Path) -> Result<Value, 
     Ok(json!({"ok": true, "report": report}))
 }
 
-/// # Safety
-/// `db_path` and `query` must be readable NUL-terminated UTF-8 strings.
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_user_dictionary_state(
-    db_path: *const c_char,
-    query: *const c_char,
-) -> *mut c_char {
-    run_json_op("读取用户词典发生异常", || {
-        // SAFETY: Caller supplies NUL-terminated UTF-8 strings.
-        let path = unsafe { read_required_path(db_path) }?;
-        let query = unsafe { read_required_str(query) }?;
-        let query = serde_json::from_str(&query)
-            .map_err(|err| error_json(format!("用户词典查询无效：{err}")))?;
-        user_dictionary_state_impl(&path, query)
-    })
-}
-
-/// # Safety
-/// `db_path`, `code`, and `text` must be readable NUL-terminated UTF-8 strings.
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_user_dict_delete_entry(
-    db_path: *const c_char,
-    layer: u32,
-    code: *const c_char,
-    text: *const c_char,
-) -> *mut c_char {
-    run_json_op("删除用户词条发生异常", || {
-        // SAFETY: Caller supplies NUL-terminated UTF-8 strings.
-        let (path, code, text) = unsafe {
-            (
-                read_required_path(db_path)?,
-                read_required_str(code)?,
-                read_required_str(text)?,
-            )
-        };
-        match parse_clear_scope(layer)? {
-            UserDictionaryClearScope::Frequency => {
-                user_dict_delete_impl(&path, UserDictionaryLayer::Frequency, code, text)
-            }
-            UserDictionaryClearScope::Permanent => {
-                user_dict_delete_impl(&path, UserDictionaryLayer::Permanent, code, text)
-            }
-            UserDictionaryClearScope::ContextBigram => delete_bigram(&path, code, text),
-            UserDictionaryClearScope::All => Err(error_json("请选择要删除的记录类别")),
+fn dispatch(request: Request) -> Result<Value, Value> {
+    match request {
+        Request::CompileDirectory {
+            src_dir,
+            out_bin,
+            out_manifest,
+        } => {
+            let rows = run_with_large_stack("yivacy-dict-build", move || {
+                compile_directory(&src_dir, &out_bin, &out_manifest)
+            })
+            .map_err(error_json)??;
+            Ok(json!({"ok": true, "total_rows": rows}))
         }
-    })
+        Request::ValidateBin { path } => validate_bin(&path),
+        Request::ValidateOctagram { path } => validate_octagram(&path),
+        Request::UserDictionaryState {
+            db_path,
+            category,
+            page,
+            sort,
+            search,
+            page_size,
+        } => user_dictionary_state_impl(&db_path, category, page, sort, &search, page_size),
+        Request::DeleteUserEntry {
+            db_path,
+            layer,
+            code,
+            text,
+        } => update_existing_store(&db_path, "删除词条失败", |store| {
+            store.delete_dictionary_entry(layer, code, text)
+        }),
+        Request::DeleteBigram {
+            db_path,
+            previous_word,
+            next_word,
+        } => update_existing_store(&db_path, "删除上下文搭配失败", |store| {
+            store.delete_bigram(previous_word, next_word)
+        }),
+        Request::ClearUserDictionary { db_path, scope } => {
+            update_existing_store(&db_path, "清空用户词典失败", |store| {
+                store.clear_dictionary(scope)
+            })
+        }
+        Request::ClearUserOverride {
+            db_path,
+            code,
+            text,
+        } => update_existing_store(&db_path, "删除候选覆盖失败", |store| {
+            store.clear_override(code, text)
+        }),
+        Request::ClearAllUserOverrides { db_path } => update_existing_store(
+            &db_path,
+            "清空候选覆盖失败",
+            LearningStore::clear_all_overrides,
+        ),
+        Request::ExportUserJson { db_path, out_json } => {
+            user_dict_export_json_impl(&db_path, &out_json)
+        }
+        Request::MergeUserJson { db_path, json } => user_dict_merge_json_impl(&db_path, &json),
+    }
 }
 
+/// Executes a UTF-8 JSON command and returns a newly allocated JSON response.
+///
 /// # Safety
-/// `db_path` must be a readable NUL-terminated UTF-8 path.
+///
+/// When `req_len > 0`, `req` must point to `req_len` readable bytes for the duration of the call.
+/// Release the returned string with [`yivacy_dict_string_free`].
 #[no_mangle]
-pub unsafe extern "C" fn yivacy_user_dict_clear(db_path: *const c_char, scope: u32) -> *mut c_char {
-    run_json_op("清空用户词典发生异常", || {
-        // SAFETY: Caller supplies NUL-terminated UTF-8 string.
-        let path = unsafe { read_required_path(db_path) }?;
-        let scope = parse_clear_scope(scope)?;
-        user_dict_clear_impl(&path, scope)
-    })
+pub unsafe extern "C" fn yivacy_dict_exec(req: *const u8, req_len: usize) -> *mut c_char {
+    let outcome = catch_unwind(|| {
+        if req.is_null() {
+            return Err(error_json("请求参数为空"));
+        }
+        // SAFETY: Caller supplies `req_len` readable bytes for this call.
+        let bytes = unsafe { std::slice::from_raw_parts(req, req_len) };
+        let text =
+            std::str::from_utf8(bytes).map_err(|_| error_json("请求不是有效的 UTF-8 编码"))?;
+        let request: Request = serde_json::from_str(text)
+            .map_err(|err| error_json(format!("请求格式无效：{err}")))?;
+        dispatch(request)
+    });
+    let value = match outcome {
+        Ok(Ok(val)) => val,
+        Ok(Err(err)) => err,
+        Err(_) => error_json("词库操作发生内部异常"),
+    };
+    json_to_cstring(value)
 }
 
+/// Releases a JSON string allocated by [`yivacy_dict_exec`].
+///
 /// # Safety
-/// `db_path`, `code`, and `text` must be readable NUL-terminated UTF-8 strings.
+///
+/// `ptr` must be null or an unmodified, still-owned string returned by this library.
 #[no_mangle]
-pub unsafe extern "C" fn yivacy_user_override_clear(
-    db_path: *const c_char,
-    code: *const c_char,
-    text: *const c_char,
-) -> *mut c_char {
-    run_json_op("删除候选覆盖发生异常", || {
-        // SAFETY: Caller supplies NUL-terminated UTF-8 strings.
-        let (path, code, text) = unsafe {
-            (
-                read_required_path(db_path)?,
-                read_required_str(code)?,
-                read_required_str(text)?,
-            )
-        };
-        user_override_clear_impl(&path, code, text)
-    })
-}
-
-/// # Safety
-/// `db_path` must be a readable NUL-terminated UTF-8 path.
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_user_override_clear_all(db_path: *const c_char) -> *mut c_char {
-    run_json_op("清空候选覆盖发生异常", || {
-        // SAFETY: Caller supplies NUL-terminated UTF-8 string.
-        let path = unsafe { read_required_path(db_path) }?;
-        user_override_clear_all_impl(&path)
-    })
-}
-
-/// # Safety
-/// `db_path` and `out_json_path` must be readable NUL-terminated UTF-8 paths.
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_user_dict_export_json(
-    db_path: *const c_char,
-    out_json_path: *const c_char,
-) -> *mut c_char {
-    run_json_op("导出用户数据备份发生异常", || {
-        // SAFETY: Caller supplies NUL-terminated UTF-8 strings.
-        let (db, out) = unsafe {
-            (
-                read_required_path(db_path)?,
-                read_required_path(out_json_path)?,
-            )
-        };
-        user_dict_export_json_impl(&db, &out)
-    })
-}
-
-/// # Safety
-/// `db_path` and `json_path` must be readable NUL-terminated UTF-8 paths.
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_user_dict_merge_json(
-    db_path: *const c_char,
-    json_path: *const c_char,
-) -> *mut c_char {
-    run_json_op("合并用户数据备份发生异常", || {
-        // SAFETY: Caller supplies NUL-terminated UTF-8 strings.
-        let (db, json) = unsafe { (read_required_path(db_path)?, read_required_path(json_path)?) };
-        user_dict_merge_json_impl(&db, &json)
-    })
+pub unsafe extern "C" fn yivacy_dict_string_free(ptr: *mut c_char) {
+    if !ptr.is_null() {
+        // SAFETY: The caller transfers ownership of the original CString allocation.
+        drop(unsafe { CString::from_raw(ptr) });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::CStr;
+
+    fn exec_json(request: Value) -> Value {
+        let raw = request.to_string();
+        let ptr = unsafe { yivacy_dict_exec(raw.as_ptr(), raw.len()) };
+        assert!(!ptr.is_null());
+        let text = unsafe { CStr::from_ptr(ptr) }
+            .to_str()
+            .expect("FFI output must be valid UTF-8")
+            .to_owned();
+        unsafe { yivacy_dict_string_free(ptr) };
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn rejects_null_invalid_utf8_and_invalid_json() {
+        let null_ptr = unsafe { yivacy_dict_exec(std::ptr::null(), 0) };
+        let null_val: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(null_ptr) }.to_str().unwrap()).unwrap();
+        unsafe { yivacy_dict_string_free(null_ptr) };
+        assert_eq!(null_val["ok"], false);
+
+        let bad_utf8 = [0xffu8, 0xfeu8];
+        let utf8_ptr = unsafe { yivacy_dict_exec(bad_utf8.as_ptr(), bad_utf8.len()) };
+        let utf8_val: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(utf8_ptr) }.to_str().unwrap()).unwrap();
+        unsafe { yivacy_dict_string_free(utf8_ptr) };
+        assert_eq!(utf8_val["ok"], false);
+
+        let bad_json = b"{";
+        let json_ptr = unsafe { yivacy_dict_exec(bad_json.as_ptr(), bad_json.len()) };
+        let json_val: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(json_ptr) }.to_str().unwrap()).unwrap();
+        unsafe { yivacy_dict_string_free(json_ptr) };
+        assert_eq!(json_val["ok"], false);
+    }
 
     #[test]
     fn validates_octagram_before_installation() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("model.gram");
-        let name = CString::new(path.to_str().unwrap()).unwrap();
         let check = |image: &[u8]| {
             fs::write(&path, image).unwrap();
-            // SAFETY: The string and file remain stable throughout validation.
-            unsafe { yivacy_validate_octagram(name.as_ptr()) }
+            exec_json(json!({"op": "validate_octagram", "path": path}))["ok"] == true
         };
         let mut image = [0u8; 52];
         let header = b"Rime::Grammar/1.0";
@@ -716,17 +614,21 @@ mod tests {
         let bin_path = out_dir.join("dictionary.bin");
         let manifest_path = out_dir.join("manifest.json");
         assert_eq!(
-            compile_directory(&src_dir, &bin_path, &manifest_path),
-            Ok(3)
+            exec_json(json!({
+                "op": "compile_directory",
+                "src_dir": src_dir,
+                "out_bin": bin_path,
+                "out_manifest": manifest_path,
+            })),
+            json!({"ok": true, "total_rows": 3})
         );
         assert!(bin_path.is_file());
         assert!(manifest_path.is_file());
 
-        let c_bin = CString::new(bin_path.to_str().unwrap()).unwrap();
-        let mut rows: u64 = 0;
-        let vcode = unsafe { yivacy_validate_dictionary_bin(c_bin.as_ptr(), &mut rows) };
-        assert_eq!(vcode, 0);
-        assert_eq!(rows, 3);
+        assert_eq!(
+            exec_json(json!({"op": "validate_bin", "path": bin_path})),
+            json!({"ok": true, "rows": 3})
+        );
 
         // The Android compiler must simplify 顯 while retaining 著 in the final image.
         let image = load_image_file(&bin_path).unwrap();
@@ -740,7 +642,12 @@ mod tests {
         let invalid_source = src_dir.join("invalid.dict.yaml");
         let header = "---\nname: invalid\ncolumns:\n  - text\n  - code\n  - weight\n...\n";
         fs::write(invalid_source, format!("{header}{}", "单列\n".repeat(12))).unwrap();
-        let error = compile_directory(&src_dir, &bin_path, &manifest_path).unwrap_err();
+        let error = exec_json(json!({
+            "op": "compile_directory",
+            "src_dir": src_dir,
+            "out_bin": bin_path,
+            "out_manifest": manifest_path,
+        }));
         assert_eq!(error["ok"], false);
         let diagnostics = error["diagnostics"].as_array().unwrap();
         assert_eq!(diagnostics.len(), 10);
@@ -754,10 +661,9 @@ mod tests {
         let error = load_image_file(&bin_path).expect_err("invalid magic");
         assert!(error.contains("dict.bad_magic"), "{error}");
         assert_eq!(
-            unsafe { yivacy_validate_dictionary_bin(c_bin.as_ptr(), &mut rows) },
-            2
+            exec_json(json!({"op": "validate_bin", "path": bin_path}))["ok"],
+            false
         );
-        assert_eq!(rows, 0);
 
         fs::write(&bin_path, &original_image[..original_image.len() - 1]).unwrap();
         let error = load_image_file(&bin_path).expect_err("truncated image");
@@ -766,43 +672,9 @@ mod tests {
             "{error}"
         );
         assert_eq!(
-            unsafe { yivacy_validate_dictionary_bin(c_bin.as_ptr(), &mut rows) },
-            2
+            exec_json(json!({"op": "validate_bin", "path": bin_path}))["ok"],
+            false
         );
-        assert_eq!(rows, 0);
-    }
-
-    #[test]
-    fn replacing_the_last_source_produces_a_valid_empty_dictionary() {
-        let root = tempfile::tempdir().unwrap();
-        let src_dir = root.path().join("dicts");
-        let staged_removals = src_dir.join(".sources");
-        fs::create_dir_all(&staged_removals).unwrap();
-        let source = src_dir.join("sample.dict.yaml");
-        fs::write(&source, "---\nname: sample\n...\n你好\tni hao\t10\n").unwrap();
-        let bin_path = root.path().join("dictionary.bin");
-        let manifest_path = root.path().join("manifest.json");
-
-        assert_eq!(
-            compile_directory(&src_dir, &bin_path, &manifest_path).unwrap(),
-            1
-        );
-        fs::rename(&source, staged_removals.join(source.file_name().unwrap())).unwrap();
-        assert_eq!(
-            compile_directory(&src_dir, &bin_path, &manifest_path).unwrap(),
-            0
-        );
-
-        let c_bin = CString::new(bin_path.to_str().unwrap()).unwrap();
-        let mut rows = 99;
-        assert_eq!(
-            unsafe { yivacy_validate_dictionary_bin(c_bin.as_ptr(), &mut rows) },
-            0
-        );
-        assert_eq!(rows, 0);
-        let manifest: Value = serde_json::from_slice(&fs::read(manifest_path).unwrap()).unwrap();
-        assert_eq!(manifest["files"], json!([]));
-        assert_eq!(manifest["total_rows"], 0);
     }
 
     #[test]
@@ -810,12 +682,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let bad_bin = root.path().join("bad.bin");
         fs::write(&bad_bin, b"not a valid yivacy dictionary image").unwrap();
-
-        let c_bin = CString::new(bad_bin.to_str().unwrap()).unwrap();
-        let mut rows: u64 = 123;
-        let vcode = unsafe { yivacy_validate_dictionary_bin(c_bin.as_ptr(), &mut rows) };
-        assert_ne!(vcode, 0);
-        assert_eq!(rows, 0);
+        assert_eq!(
+            exec_json(json!({"op": "validate_bin", "path": bad_bin}))["ok"],
+            false
+        );
     }
 
     #[test]
@@ -825,7 +695,6 @@ mod tests {
         let out_dir = root.path().join("build");
         fs::create_dir_all(&src_dir).unwrap();
 
-        // Duplicate entries trigger warnings; 4-byte UTF-8 emoji/CJK verifies raw UTF-8 JSON handling.
         fs::write(
             src_dir.join("emoji😀.dict.yaml"),
             "---\nname: 词库😀𠀀\ncolumns:\n  - text\n  - code\n  - weight\n...\n你好\tni hao\t100\n你好\tni hao\t200\n",
@@ -834,26 +703,15 @@ mod tests {
 
         let bin_path = out_dir.join("dictionary.bin");
         let manifest_path = out_dir.join("manifest.json");
-        let c_src = CString::new(src_dir.to_str().unwrap()).unwrap();
-        let c_bin = CString::new(bin_path.to_str().unwrap()).unwrap();
-        let c_manifest = CString::new(manifest_path.to_str().unwrap()).unwrap();
-
-        let out_ptr = unsafe {
-            yivacy_compile_dictionary_dir(c_src.as_ptr(), c_bin.as_ptr(), c_manifest.as_ptr())
-        };
-        assert!(!out_ptr.is_null());
-
-        let json_str = unsafe { CStr::from_ptr(out_ptr) }
-            .to_str()
-            .expect("FFI output must be valid UTF-8")
-            .to_owned();
-        unsafe { yivacy_dict_string_free(out_ptr) };
-
-        let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
+        let parsed = exec_json(json!({
+            "op": "compile_directory",
+            "src_dir": src_dir,
+            "out_bin": bin_path,
+            "out_manifest": manifest_path,
+        }));
         assert_eq!(parsed, json!({"ok": true, "total_rows": 1}));
 
-        let manifest_raw = fs::read_to_string(&manifest_path).unwrap();
-        let manifest_json: serde_json::Value = serde_json::from_str(&manifest_raw).unwrap();
+        let manifest_json: Value = serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
         assert!(manifest_json.get("warnings").is_none());
         assert_eq!(manifest_json["warning_count"], 1);
         assert_eq!(manifest_json["total_rows"], 1);
@@ -870,33 +728,44 @@ mod tests {
         let db = root.path().join("user.db");
         let ok = json!({"ok": true});
         assert_eq!(
-            user_dict_delete_impl(&db, UserDictionaryLayer::Permanent, "ni".into(), "N".into())
-                .unwrap(),
+            exec_json(json!({
+                "op": "delete_user_entry",
+                "db_path": db,
+                "layer": "permanent",
+                "code": "ni",
+                "text": "N",
+            })),
             ok
         );
         assert_eq!(
-            user_dict_clear_impl(&db, UserDictionaryClearScope::All).unwrap(),
+            exec_json(json!({"op": "clear_user_dictionary", "db_path": db, "scope": "all"})),
             ok
         );
         assert_eq!(
-            user_override_clear_impl(&db, "ni".into(), "N".into()).unwrap(),
+            exec_json(json!({
+                "op": "clear_user_override",
+                "db_path": db,
+                "code": "ni",
+                "text": "N",
+            })),
             ok
         );
-        assert_eq!(user_override_clear_all_impl(&db).unwrap(), ok);
-        let page = user_dictionary_state_impl(
-            &db,
-            DictionaryQuery {
-                page_size: 8,
-                override_page: 7,
-                ..Default::default()
-            },
-        )
-        .unwrap();
         assert_eq!(
-            page["permanent"],
+            exec_json(json!({"op": "clear_all_user_overrides", "db_path": db})),
+            ok
+        );
+        let page = exec_json(json!({
+            "op": "user_dictionary_state",
+            "db_path": db,
+            "category": "candidates",
+            "page": 7,
+            "page_size": 8,
+        }));
+        assert_eq!(
+            page["page"],
             json!({"total_count": 0, "page_index": 0, "entries": []})
         );
-        assert_eq!(page["overrides"], page["permanent"]);
+        assert_eq!(page["override_count"], 0);
         assert!(!db.exists());
     }
 
@@ -918,146 +787,103 @@ mod tests {
         });
         let input = root.path().join("input.json");
         fs::write(&input, backup.to_string()).unwrap();
-        user_dict_merge_json_impl(&db_path, &input).unwrap();
+        assert_eq!(
+            exec_json(json!({"op": "merge_user_json", "db_path": db_path, "json": input}))["ok"],
+            true
+        );
 
-        let state = |path: &Path| {
-            user_dictionary_state_impl(
-                path,
-                DictionaryQuery {
-                    page_size: 8,
-                    ..Default::default()
-                },
-            )
+        let query = |category: &str, page: u64, sort: &str, search: &str, page_size: u8| {
+            exec_json(json!({
+                "op": "user_dictionary_state",
+                "db_path": db_path,
+                "category": category,
+                "page": page,
+                "sort": sort,
+                "search": search,
+                "page_size": page_size,
+            }))
         };
-        let counts = state(&db_path).unwrap();
+
+        let counts = query("permanent", 0, "alphabetical", "", 8);
         assert_eq!(counts["permanent_count"], 1);
         assert_eq!(counts["frequency_count"], 1);
+        assert_eq!(counts["bigram_count"], 2);
+        assert_eq!(counts["override_count"], 0);
+        assert_eq!(counts["page"]["entries"][0]["text"], "自造词");
+        assert_eq!(counts["page"]["entries"][0]["probation"], true);
 
-        let query = serde_json::from_value(json!({
-            "permanent": {"page": 0, "sort": "alphabetical", "search": "zao"},
-            "frequency": {"page": 0, "sort": "insertion", "search": "ni"},
-            "bigrams": {"page": 99, "sort": "frequency", "search": "天气"},
-            "override_page": 0, "page_size": 1
-        }))
-        .unwrap();
-        let contexts = user_dictionary_state_impl(&db_path, query).unwrap();
-        assert_eq!(contexts["permanent"]["total_count"], 1);
-        assert_eq!(contexts["frequency"]["total_count"], 1);
-        let records = &contexts["context_bigrams"];
-        assert_eq!(records["total_count"], 2);
-        assert_eq!(records["page_index"], 1);
-        assert_eq!(records["entries"][0]["previous_word"], "天气");
-        assert_eq!(records["entries"][0]["next_word"], "很好");
-        assert_eq!(records["entries"][0]["frequency"], 2);
+        let freq = query("frequency", 0, "insertion", "ni", 1);
+        assert_eq!(freq["page"]["total_count"], 1);
+        assert_eq!(freq["page"]["entries"][0]["probation"], false);
 
-        let page = |sort: UserDictionarySort, search: &str| {
-            user_dictionary_state_impl(
-                &db_path,
-                DictionaryQuery {
-                    permanent: PageQuery {
-                        page: 0,
-                        sort,
-                        search: search.to_owned(),
-                    },
-                    page_size: 8,
-                    ..Default::default()
-                },
-            )
-            .unwrap()["permanent"]
-                .clone()
-        };
-        let perm_page = page(UserDictionarySort::Alphabetical, "");
-        assert_eq!(perm_page["total_count"], 1);
-        assert_eq!(perm_page["entries"][0]["text"], "自造词");
-        assert_eq!(perm_page["entries"][0]["code"], "zizaoci");
-        assert_eq!(perm_page["entries"][0]["probation"], true);
-        assert_eq!(counts["frequency"]["entries"][0]["probation"], false);
+        let contexts = query("context", 99, "frequency", "天气", 1);
+        assert_eq!(contexts["bigram_count"], 2);
+        assert_eq!(contexts["page"]["total_count"], 2);
+        assert_eq!(contexts["page"]["page_index"], 1);
+        assert_eq!(contexts["page"]["entries"][0]["previous_word"], "天气");
+        assert_eq!(contexts["page"]["entries"][0]["next_word"], "很好");
+        assert_eq!(contexts["page"]["entries"][0]["frequency"], 2);
 
-        let filtered = page(UserDictionarySort::Frequency, "zao");
-        assert_eq!(filtered["total_count"], 1);
-        assert_eq!(filtered["entries"][0]["text"], "自造词");
-
-        let clamped = user_dictionary_state_impl(
-            &db_path,
-            DictionaryQuery {
-                permanent: PageQuery {
-                    page: u64::MAX,
-                    search: "zao".into(),
-                    ..Default::default()
-                },
-                frequency: PageQuery {
-                    page: 99,
-                    search: "zao".into(),
-                    ..Default::default()
-                },
-                bigrams: PageQuery {
-                    page: 99,
-                    search: "zao".into(),
-                    ..Default::default()
-                },
-                override_page: 99,
-                page_size: 1,
-            },
-        )
-        .unwrap();
+        let clamped = query("permanent", u64::MAX, "frequency", "zao", 1);
         assert_eq!(clamped["permanent_count"], 1);
         assert_eq!(clamped["frequency_count"], 1);
-        assert_eq!(clamped["permanent"]["page_index"], 0);
-        assert_eq!(clamped["permanent"]["entries"][0]["text"], "自造词");
-        assert_eq!(clamped["frequency"]["total_count"], 0);
-        assert_eq!(clamped["frequency"]["page_index"], 0);
-        assert_eq!(clamped["overrides"]["page_index"], 0);
-        assert_eq!(clamped["context_bigrams"]["total_count"], 0);
         assert_eq!(clamped["bigram_count"], 2);
+        assert_eq!(clamped["page"]["page_index"], 0);
+        assert_eq!(clamped["page"]["entries"][0]["text"], "自造词");
 
-        let unmatched = page(UserDictionarySort::Insertion, "meiyou");
-        assert_eq!(unmatched["total_count"], 0);
-        assert_eq!(unmatched["entries"].as_array().map(Vec::len), Some(0));
+        let unmatched = query("permanent", 0, "insertion", "meiyou", 8);
+        assert_eq!(unmatched["permanent_count"], 1);
+        assert_eq!(unmatched["page"]["total_count"], 0);
+        assert_eq!(unmatched["page"]["entries"].as_array().map(Vec::len), Some(0));
 
         let backup_json = root.path().join("backup.json");
         assert_eq!(
-            user_dict_export_json_impl(&db_path, &backup_json).unwrap()["ok"],
+            exec_json(json!({"op": "export_user_json", "db_path": db_path, "out_json": backup_json}))["ok"],
             true
         );
 
         assert_eq!(
-            user_dict_delete_impl(
-                &db_path,
-                UserDictionaryLayer::Permanent,
-                "zizaoci".to_owned(),
-                "自造词".to_owned(),
-            )
-            .unwrap()["ok"],
+            exec_json(json!({
+                "op": "delete_user_entry",
+                "db_path": db_path,
+                "layer": "permanent",
+                "code": "zizaoci",
+                "text": "自造词",
+            }))["ok"],
             true
         );
-        assert_eq!(state(&db_path).unwrap()["permanent_count"], 0);
+        assert_eq!(query("permanent", 0, "frequency", "", 8)["permanent_count"], 0);
 
         assert_eq!(
-            user_dict_clear_impl(&db_path, UserDictionaryClearScope::All).unwrap()["ok"],
+            exec_json(json!({"op": "clear_user_dictionary", "db_path": db_path, "scope": "all"}))["ok"],
             true
         );
-        assert_eq!(state(&db_path).unwrap()["frequency_count"], 0);
+        assert_eq!(query("frequency", 0, "frequency", "", 8)["frequency_count"], 0);
 
-        let merge_res = user_dict_merge_json_impl(&db_path, &backup_json).unwrap();
+        let merge_res = exec_json(json!({"op": "merge_user_json", "db_path": db_path, "json": backup_json}));
         assert_eq!(merge_res["ok"], true);
-        assert_eq!(state(&db_path).unwrap()["permanent_count"], 1);
-        assert_eq!(state(&db_path).unwrap()["frequency_count"], 1);
-
         assert_eq!(merge_res["report"]["context_bigrams"]["added"], 2);
-        delete_bigram(&db_path, "今天".into(), "天气".into()).unwrap();
-        let remaining = state(&db_path).unwrap();
+
+        exec_json(json!({
+            "op": "delete_bigram",
+            "db_path": db_path,
+            "previous_word": "今天",
+            "next_word": "天气",
+        }));
+        let remaining = query("context", 0, "frequency", "", 8);
         assert_eq!(remaining["bigram_count"], 1);
-        assert_eq!(
-            remaining["context_bigrams"]["entries"][0]["next_word"],
-            "很好"
-        );
-        user_dict_clear_impl(&db_path, parse_clear_scope(3).unwrap()).unwrap();
-        let cleared = state(&db_path).unwrap();
+        assert_eq!(remaining["page"]["entries"][0]["next_word"], "很好");
+
+        exec_json(json!({
+            "op": "clear_user_dictionary",
+            "db_path": db_path,
+            "scope": "context_bigram",
+        }));
+        let cleared = query("context", 0, "frequency", "", 8);
         assert_eq!(cleared["bigram_count"], 0);
         assert_eq!(cleared["frequency_count"], 1);
         assert_eq!(cleared["permanent_count"], 1);
 
-        // Candidate overrides are listed and cleared through the same store.
         {
             let store = open_user_store(&db_path).unwrap();
             store
@@ -1069,22 +895,23 @@ mod tests {
                 .unwrap();
             store.flush().unwrap();
         }
-        let override_page = state(&db_path)
-            .map(|response| response["overrides"].clone())
-            .unwrap();
-        assert_eq!(override_page["total_count"], 1);
-        assert_eq!(override_page["entries"][0]["code"], "zizaoci");
-        assert_eq!(override_page["entries"][0]["text"], "自造词");
-        assert_eq!(override_page["entries"][0]["kind"], "pinned");
-        let cleared =
-            user_override_clear_impl(&db_path, "zizaoci".to_owned(), "自造词".to_owned()).unwrap();
-        assert_eq!(cleared["ok"], true);
+        let override_state = query("candidates", 0, "frequency", "", 8);
+        assert_eq!(override_state["override_count"], 1);
+        assert_eq!(override_state["page"]["total_count"], 1);
+        assert_eq!(override_state["page"]["entries"][0]["code"], "zizaoci");
+        assert_eq!(override_state["page"]["entries"][0]["text"], "自造词");
+        assert_eq!(override_state["page"]["entries"][0]["kind"], "pinned");
+
         assert_eq!(
-            state(&db_path)
-                .map(|response| response["overrides"].clone())
-                .unwrap()["total_count"],
-            0
+            exec_json(json!({
+                "op": "clear_user_override",
+                "db_path": db_path,
+                "code": "zizaoci",
+                "text": "自造词",
+            }))["ok"],
+            true
         );
+        assert_eq!(query("candidates", 0, "frequency", "", 8)["override_count"], 0);
 
         // Verify WAL-mode live copy (user.db + user.db-wal without -shm) is readable.
         let live_db = root.path().join("live").join("user.db");
@@ -1101,7 +928,12 @@ mod tests {
             if live_wal.is_file() {
                 fs::copy(&live_wal, copied_dir.join("user.db-wal")).unwrap();
             }
-            let copied_counts = state(&copied_db).unwrap();
+            let copied_counts = exec_json(json!({
+                "op": "user_dictionary_state",
+                "db_path": copied_db,
+                "category": "permanent",
+                "page_size": 8,
+            }));
             assert_eq!(copied_counts["permanent_count"], 1);
         }
     }

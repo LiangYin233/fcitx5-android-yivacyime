@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.YivacyPlugin" parent="@android:style/Theme.DeviceDefault.NoActionBar" />
-    <style name="Theme.YivacyPlugin.Transparent" parent="@android:style/Theme.Translucent.NoTitleBar" />
 </resources>

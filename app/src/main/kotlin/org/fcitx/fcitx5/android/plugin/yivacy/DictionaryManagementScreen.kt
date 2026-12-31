@@ -1,7 +1,6 @@
 package org.fcitx.fcitx5.android.plugin.yivacy
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,16 +12,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -50,31 +51,20 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun DictionaryManagementScreen(
-    library: LibraryState?,
-    onAuthorize: () -> Unit,
-    onOpenFcitx: () -> Unit,
-    onSync: () -> Unit,
+    model: LibraryViewModel,
+    host: HostActions,
     active: Boolean,
-    onImport: () -> Unit,
-    onRebuild: () -> Unit,
-    onExport: () -> Unit,
-    onClear: () -> Unit,
-    onRemove: (List<String>) -> Unit,
-    onImportModel: () -> Unit,
-    onExportModel: () -> Unit,
-    onRemoveModel: () -> Unit,
-    onShowGuide: () -> Unit,
 ) {
+    val library = model.library
     val sources = library?.dictionaries.orEmpty()
-    // Keep a generated zero-row cache for sync without listing it as an import.
     val names = when {
         sources.isNotEmpty() -> sources.map(DictionaryEntry::fileName)
-        library?.hasCompiledBin == true && (library.directBin != null || library.totalRows != 0L) ->
-            listOf(DICTIONARY_NAME)
+        library?.hasCompiledBin == true -> listOf(DICTIONARY_NAME)
         else -> emptyList()
     }
     var selection by remember(sources, library?.directBin, names) { mutableStateOf(emptySet<String>()) }
     BackHandler(enabled = active && selection.isNotEmpty()) { selection = emptySet() }
+
     Column(Modifier.fillMaxSize()) {
         ScrollableList(
             state = rememberLazyListState(),
@@ -82,12 +72,12 @@ internal fun DictionaryManagementScreen(
             contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 72.dp),
         ) {
             item(key = "summary") {
-                LibrarySummary(library, onAuthorize, onOpenFcitx, onImport, onSync)
+                LibrarySummary(library, model, host)
             }
             if (library == null) return@ScrollableList
 
             if (names.isEmpty()) {
-                item(key = "empty") { EmptyLibrary(onImport, onShowGuide) }
+                item(key = "empty") { EmptyLibrary(host) }
             } else {
                 item(key = "header") {
                     SectionHeading("主词库") {
@@ -95,10 +85,19 @@ internal fun DictionaryManagementScreen(
                             TextButton(onClick = { selection = names.toSet() }) { Text("全选") }
                         }
                         if (sources.isNotEmpty()) {
-                            TextButton(onClick = onRebuild) { Text("重新生成") }
+                            TextButton(onClick = {
+                                host.confirm(
+                                    Confirmation(
+                                        "重新生成词库",
+                                        "将合并当前全部 .dict.yaml 文件并重新编译为 dictionary.bin。",
+                                        "重新生成",
+                                        model::rebuild,
+                                    ),
+                                )
+                            }) { Text("重新生成") }
                         }
                         if (library.hasCompiledBin) {
-                            TextButton(onClick = onExport) { Text("导出") }
+                            TextButton(onClick = host.exportDictionary) { Text("导出") }
                         }
                     }
                 }
@@ -123,7 +122,7 @@ internal fun DictionaryManagementScreen(
                 }
             }
             item(key = "model") {
-                ModelSection(library.octagram, onImportModel, onExportModel, onRemoveModel)
+                ModelSection(library.octagram, model, host)
             }
         }
         if (selection.isNotEmpty()) {
@@ -142,11 +141,32 @@ internal fun DictionaryManagementScreen(
                     TextButton(onClick = { selection = emptySet() }) { Text("取消选择") }
                     TextButton(
                         onClick = {
-                            if (sources.isEmpty()) onClear() else onRemove(names.filter { it in selection })
+                            if (sources.isEmpty()) {
+                                host.confirm(
+                                    Confirmation(
+                                        "清空预编译词库",
+                                        "确定删除已导入的预编译词库和 Fcitx5 中的 dictionary.bin 吗？",
+                                        "清空",
+                                        model::clearCompiledDictionary,
+                                    ),
+                                )
+                            } else {
+                                val selected = names.filter { it in selection }
+                                val message = buildString {
+                                    appendLine("确定从插件中移除以下 ${selected.size} 个词库文件吗？")
+                                    if (selected.size == sources.size) appendLine("移除后主词库将为空。")
+                                    appendLine("将重新生成词库缓存并同步到 Fcitx5，不影响用户词典和动态调频。")
+                                    appendLine()
+                                    append(selected.joinToString("\n"))
+                                }
+                                host.confirm(
+                                    Confirmation("移除词库文件", message, "移除") {
+                                        model.removeDictionaries(selected)
+                                    },
+                                )
+                            }
                         },
-                        colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
-                            contentColor = MaterialTheme.colorScheme.error,
-                        ),
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     ) { Text("移除所选") }
                 }
             }
@@ -157,20 +177,16 @@ internal fun DictionaryManagementScreen(
 @Composable
 private fun LibrarySummary(
     library: LibraryState?,
-    onAuthorize: () -> Unit,
-    onOpenFcitx: () -> Unit,
-    onImport: () -> Unit,
-    onSync: () -> Unit,
+    model: LibraryViewModel,
+    host: HostActions,
 ) {
     val colors = MaterialTheme.colorScheme
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(
-            containerColor = when {
-                library?.syncStatus == ResourceSync.Failed -> colors.errorContainer
-                else -> colors.surfaceContainerLow
-            },
+            containerColor = if (library?.syncStatus == ResourceSync.Failed) colors.errorContainer
+            else colors.surfaceContainerLow,
         ),
     ) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -213,24 +229,24 @@ private fun LibrarySummary(
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!library.authorized) {
-                    Button(onClick = onAuthorize) { Text("授权数据目录") }
+                    Button(onClick = host.authorize) { Text("授权数据目录") }
                 }
                 if (library.authorized && status != ResourceSync.Empty && !synced) {
-                    Button(onClick = onSync) {
+                    Button(onClick = model::retrySync) {
                         Text(if (status == ResourceSync.Failed) "重试同步" else "立即同步")
                     }
                 }
-                if (count > 0 || library.directBin != null || (library.hasCompiledBin && library.totalRows != 0L)) {
-                    TextButton(onClick = onImport) { Text("导入词库") }
+                if (count > 0 || library.hasCompiledBin) {
+                    TextButton(onClick = host.pickDictionaries) { Text("导入词库") }
                 }
-                TextButton(onClick = onOpenFcitx) { Text("打开 Fcitx5") }
+                TextButton(onClick = host.openFcitx) { Text("打开 Fcitx5") }
             }
         }
     }
 }
 
 @Composable
-private fun EmptyLibrary(onImport: () -> Unit, onShowGuide: () -> Unit) {
+private fun EmptyLibrary(host: HostActions) {
     Column(
         Modifier.fillMaxWidth().padding(top = 32.dp, bottom = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -244,11 +260,11 @@ private fun EmptyLibrary(onImport: () -> Unit, onShowGuide: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
-        Button(onClick = onImport) {
+        Button(onClick = host.pickDictionaries) {
             Icon(Icons.Default.Add, null)
             Text("导入词库", Modifier.padding(start = 8.dp))
         }
-        TextButton(onClick = onShowGuide) { Text("如何获取词库？") }
+        TextButton(onClick = host.openResourceGuide) { Text("如何获取词库？") }
     }
 }
 
@@ -306,18 +322,17 @@ private fun FileMetadata(text: String) {
 
 @Composable
 private fun ModelSection(
-    model: OctagramModel?,
-    onImport: () -> Unit,
-    onExport: () -> Unit,
-    onRemove: () -> Unit,
+    octagram: OctagramModel?,
+    model: LibraryViewModel,
+    host: HostActions,
 ) {
     SectionHeading("Octagram 搭配模型") {
-        IconButton(onClick = onImport) {
+        IconButton(onClick = host.pickOctagram) {
             Icon(Icons.Default.Add, contentDescription = "导入 .gram 模型")
         }
     }
     Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-        if (model == null) {
+        if (octagram == null) {
             Column(Modifier.fillMaxWidth().padding(16.dp)) {
                 FileMetadata("可选，支持 Rime::Grammar/1.0 格式的 .gram 模型。")
             }
@@ -327,15 +342,23 @@ private fun ModelSection(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(model.name, style = MaterialTheme.typography.bodyLarge)
-                    FileMetadata(formatFileSize(model.bytes))
+                    Text(octagram.name, style = MaterialTheme.typography.bodyLarge)
+                    FileMetadata(formatFileSize(octagram.bytes))
                 }
-                FileActions("搭配模型操作", "移除模型", onRemove) { dismiss ->
+                FileActions(
+                    description = "搭配模型操作",
+                    removeLabel = "移除模型",
+                    onRemove = {
+                        host.confirm(
+                            Confirmation("移除 Octagram 模型", "确定删除已导入的 .gram 搭配模型吗？", "移除", model::removeOctagram),
+                        )
+                    },
+                ) { dismiss ->
                     DropdownMenuItem(
                         text = { Text("导出模型") },
                         onClick = {
                             dismiss()
-                            onExport()
+                            host.exportOctagram()
                         },
                     )
                 }

@@ -30,6 +30,43 @@ val enableLearningStore = propBool("yivacy.enableLearningStore", true)
 val fcitx5SrcDir = rootProject.file(".deps/fcitx5").absolutePath.replace('\\', '/')
 val fcitx5PrebuiltDir = rootProject.file(".deps/prebuilt").absolutePath.replace('\\', '/')
 val rustFfiRoot = rootProject.file("build/rust-ffi").absolutePath.replace('\\', '/')
+val engineVersion: String = run {
+    val gitResult = try {
+        val process = ProcessBuilder("git", "log", "-1", "--format=%cs %h", "--abbrev=7")
+            .directory(rootProject.file("yivacy-ime"))
+            .redirectErrorStream(true)
+            .start()
+        val output = process.inputStream.bufferedReader().readText().trim()
+        if (process.waitFor() == 0 && output.isNotEmpty()) output else null
+    } catch (_: Exception) {
+        null
+    }
+    val parts = gitResult?.split(" ")
+    if (parts != null && parts.size == 2) {
+        "${parts[0].replace('-', '.')}-${parts[1]}"
+    } else {
+        val cargoToml = rootProject.file("yivacy-ime/engine/Cargo.toml")
+        var inWorkspacePkg = false
+        var version: String? = null
+        if (cargoToml.isFile) {
+            for (line in cargoToml.readLines(Charsets.UTF_8)) {
+                val trimmed = line.trim()
+                if (trimmed.startsWith("[")) {
+                    inWorkspacePkg = trimmed == "[workspace.package]"
+                    continue
+                }
+                if (inWorkspacePkg && trimmed.startsWith("version")) {
+                    val value = trimmed.substringAfter("=", "").trim().trim('"')
+                    if (value.isNotEmpty()) {
+                        version = value
+                        break
+                    }
+                }
+            }
+        }
+        version ?: "—"
+    }
+}
 
 android {
     namespace = "org.fcitx.fcitx5.android.plugin.yivacy"
@@ -41,8 +78,9 @@ android {
         applicationId = "org.fcitx.fcitx5.android.plugin.yivacy"
         minSdk = if (enableReranker) 24 else 23
         targetSdk = 36
-        versionCode = 51
-        versionName = "0.21.2"
+        versionCode = 52
+        versionName = "0.21.3"
+        buildConfigField("String", "ENGINE_VERSION", "\"$engineVersion\"")
 
         @Suppress("UnstableApiUsage")
         externalNativeBuild {
