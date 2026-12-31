@@ -16,10 +16,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
@@ -38,8 +40,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FloatingToolbarDefaults
-import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -50,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SplitButtonDefaults
 import androidx.compose.material3.SplitButtonLayout
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.toShape
@@ -81,6 +82,8 @@ internal fun DictionaryManagementScreen(
         else -> emptyList()
     }
     var selection by remember(sources, library?.directBin, names) { mutableStateOf(emptySet<String>()) }
+    var lastSelectedCount by remember { mutableStateOf(0) }
+    if (selection.isNotEmpty()) lastSelectedCount = selection.size
     BackHandler(enabled = active && selection.isNotEmpty()) { selection = emptySet() }
 
     Box(Modifier.fillMaxSize()) {
@@ -88,7 +91,7 @@ internal fun DictionaryManagementScreen(
             state = rememberLazyListState(),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 96.dp),
-            fabBottomPadding = if (selection.isNotEmpty()) 80.dp else 8.dp,
+            fabBottomPadding = if (selection.isNotEmpty()) 88.dp else 8.dp,
         ) {
             item(key = "summary") {
                 LibrarySummary(library, sources.isNotEmpty(), model, host)
@@ -132,58 +135,71 @@ internal fun DictionaryManagementScreen(
             exit = slideOutVertically(MaterialTheme.motionScheme.fastSpatialSpec()) { it } +
                 fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
         ) {
-            HorizontalFloatingToolbar(
-                expanded = true,
-                colors = FloatingToolbarDefaults.vibrantFloatingToolbarColors(),
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                shadowElevation = 6.dp,
             ) {
-                Text(
-                    text = "已选 ${selection.size} 项",
-                    modifier = Modifier.padding(start = 8.dp, end = 4.dp),
-                    style = tabularStyle(MaterialTheme.typography.titleSmallEmphasized),
-                )
-                IconButton(onClick = { selection = emptySet() }) {
-                    Icon(Icons.Default.Close, contentDescription = "取消选择")
-                }
-                Button(
-                    onClick = {
-                        if (sources.isEmpty()) {
-                            host.confirm(
-                                Confirmation(
-                                    "清空预编译词库",
-                                    "确定删除已导入的预编译词库和 Fcitx5 中的 dictionary.bin 吗？",
-                                    "清空",
-                                    model::clearCompiledDictionary,
-                                ),
-                            )
-                        } else {
-                            val selected = names.filter { it in selection }
-                            val message = buildString {
-                                appendLine("确定从插件中移除以下 ${selected.size} 个词库文件吗？")
-                                if (selected.size == sources.size) appendLine("移除后主词库将为空。")
-                                appendLine("将重新生成词库缓存并同步到 Fcitx5，不影响用户词典和动态调频。")
-                                appendLine()
-                                append(selected.joinToString("\n"))
-                            }
-                            host.confirm(
-                                Confirmation("移除词库文件", message, "移除") {
-                                    model.removeDictionaries(selected)
-                                },
-                            )
-                        }
-                    },
-                    shapes = ButtonDefaults.shapes(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 64.dp)
+                        .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_delete),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
+                    Text(
+                        text = "已选 $lastSelectedCount 项",
+                        style = tabularStyle(MaterialTheme.typography.titleSmallEmphasized),
+                        maxLines = 1,
                     )
-                    Spacer(Modifier.size(ButtonDefaults.IconSpacing))
-                    Text("移除所选")
+                    IconButton(
+                        onClick = { selection = emptySet() },
+                        shapes = IconButtonDefaults.shapes(),
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "取消选择")
+                    }
+                    Button(
+                        onClick = {
+                            if (sources.isEmpty()) {
+                                host.confirm(
+                                    Confirmation(
+                                        "清空预编译词库",
+                                        "确定删除已导入的预编译词库和 Fcitx5 中的 dictionary.bin 吗？",
+                                        "清空",
+                                        model::clearCompiledDictionary,
+                                    ),
+                                )
+                            } else {
+                                val selected = names.filter { it in selection }
+                                val message = buildString {
+                                    appendLine("确定从插件中移除以下 ${selected.size} 个词库文件吗？")
+                                    if (selected.size == sources.size) appendLine("移除后主词库将为空。")
+                                    appendLine("将重新生成词库缓存并同步到 Fcitx5，不影响用户词典和动态调频。")
+                                    appendLine()
+                                    append(selected.joinToString("\n"))
+                                }
+                                host.confirm(
+                                    Confirmation("移除词库文件", message, "移除") {
+                                        model.removeDictionaries(selected)
+                                    },
+                                )
+                            }
+                        },
+                        shapes = ButtonDefaults.shapes(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_delete),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.size(ButtonDefaults.IconSpacing))
+                        Text("移除所选", maxLines = 1)
+                    }
                 }
             }
         }

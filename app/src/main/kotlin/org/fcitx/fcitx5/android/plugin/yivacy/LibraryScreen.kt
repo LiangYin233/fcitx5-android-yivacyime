@@ -36,9 +36,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ShortNavigationBar
-import androidx.compose.material3.ShortNavigationBarItem
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -101,10 +101,10 @@ internal fun LibraryScreen(
             )
         },
         bottomBar = {
-            ShortNavigationBar {
+            NavigationBar {
                 tabs.forEachIndexed { index, label ->
                     val selected = pagerState.currentPage == index
-                    ShortNavigationBarItem(
+                    NavigationBarItem(
                         selected = selected,
                         onClick = { scope.launch { pagerState.animateScrollToPage(index) } },
                         icon = {

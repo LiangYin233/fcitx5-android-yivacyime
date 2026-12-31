@@ -1,5 +1,8 @@
 package org.fcitx.fcitx5.android.plugin.yivacy
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,6 +56,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.FilledTonalToggleButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +64,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
@@ -72,6 +77,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -98,6 +104,21 @@ internal fun UserDictionaryScreen(
     val page = data.page
     val isFilterable = category != UserDictionaryCategory.Candidates
     val isContext = category == UserDictionaryCategory.Context
+    val isLoading = model.readingPage || (!model.pageFailed && data.category != category)
+    var showLoadingIndicator by remember { mutableStateOf(false) }
+    LaunchedEffect(isLoading) {
+        if (isLoading) {
+            delay(180)
+            showLoadingIndicator = true
+        } else {
+            showLoadingIndicator = false
+        }
+    }
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (showLoadingIndicator) 0.5f else 1f,
+        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "userDictLoadingAlpha",
+    )
     var showManagement by rememberSaveable { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val listState = rememberSaveable(
@@ -137,11 +158,12 @@ internal fun UserDictionaryScreen(
                 }
             }
         }
-        ScrollableList(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            state = listState,
-            contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 88.dp),
-        ) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            ScrollableList(
+                modifier = Modifier.fillMaxSize(),
+                state = listState,
+                contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 88.dp),
+            ) {
             if (isFilterable) {
                 item("search") {
                     DictionarySearch(query.search, isContext) {
@@ -187,30 +209,20 @@ internal fun UserDictionaryScreen(
                     }
                 }
             }
-            if (model.readingPage || model.pageFailed || data.category != category) {
+            if (model.pageFailed && !model.readingPage) {
                 item("queryStatus") {
-                    if (model.readingPage || data.category != category) {
-                        Column(
-                            Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            LinearWavyProgressIndicator(Modifier.fillMaxWidth())
-                            Text("正在查询…", style = MaterialTheme.typography.bodyMedium)
-                        }
-                    } else {
-                        TextButton(onClick = { model.refresh(showToastOnDone = true) }) { Text("查询失败，点击重试") }
-                    }
+                    TextButton(onClick = { model.refresh(showToastOnDone = true) }) { Text("查询失败，点击重试") }
                 }
                 return@ScrollableList
             }
             item("actions") {
                 FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).alpha(contentAlpha),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val prefix = if (isFilterable && query.search.isNotBlank()) "匹配" else "共"
+                    val prefix = if (data.category != UserDictionaryCategory.Candidates && query.search.isNotBlank()) "匹配" else "共"
                     Text(
                         "$prefix ${formatRows(page.totalCount)} 条",
                         style = tabularStyle(MaterialTheme.typography.labelLargeEmphasized),
@@ -235,13 +247,14 @@ internal fun UserDictionaryScreen(
             }
             if (page.entries.isEmpty()) {
                 item("empty") {
+                    val displayCategory = data.category
                     Column(
-                        Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                        Modifier.fillMaxWidth().padding(vertical = 32.dp).alpha(contentAlpha),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         when {
-                            category == UserDictionaryCategory.Candidates -> {
+                            displayCategory == UserDictionaryCategory.Candidates -> {
                                 Text("暂无屏蔽或置顶的候选", style = MaterialTheme.typography.titleMediumEmphasized)
                                 Text(
                                     "输入时长按候选词即可屏蔽或置顶。",
@@ -258,7 +271,7 @@ internal fun UserDictionaryScreen(
                                     Text("清除搜索")
                                 }
                             }
-                            category.layer != null -> Text(category.layer.emptyText, style = MaterialTheme.typography.titleMediumEmphasized)
+                            displayCategory.layer != null -> Text(displayCategory.layer.emptyText, style = MaterialTheme.typography.titleMediumEmphasized)
                             else -> Text("暂无上下文联想记录", style = MaterialTheme.typography.titleMediumEmphasized)
                         }
                     }
@@ -268,11 +281,13 @@ internal fun UserDictionaryScreen(
                     SegmentedCardItem(
                         index = index,
                         count = page.entries.size,
-                        modifier = Modifier.padding(top = if (index > 0) ListItemDefaults.SegmentedGap else 0.dp),
+                        modifier = Modifier
+                            .padding(top = if (index > 0) ListItemDefaults.SegmentedGap else 0.dp)
+                            .alpha(contentAlpha),
                     ) {
                         when (item) {
                             is UserDictionaryItem.Entry -> {
-                                val layer = checkNotNull(category.layer)
+                                val layer = data.category.layer ?: UserDictionaryLayer.Permanent
                                 DictionaryRow(
                                     text = item.text,
                                     code = item.code,
@@ -347,6 +362,17 @@ internal fun UserDictionaryScreen(
                         model.updateUserDictionary(query.copy(page = next))
                     }
                 }
+            }
+        }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showLoadingIndicator,
+                modifier = Modifier.align(Alignment.TopCenter),
+                enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()),
+                exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
+            ) {
+                LinearWavyProgressIndicator(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                )
             }
         }
     }
